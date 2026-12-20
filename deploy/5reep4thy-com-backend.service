@@ -1,0 +1,36 @@
+[Unit]
+Description=Homepage and accounts
+After=network.target
+
+[Service]
+User=web-5reep4thy
+WorkingDirectory=/opt/5reep4thy-com-backend
+ExecStart=/opt/5reep4thy-com-backend/5reep4thy-com-backend
+StateDirectory=5reep4thy-com-backend
+StateDirectoryMode=0700
+Environment=SITE_DATA=/var/lib/5reep4thy-com-backend
+# Every IPv4 address, so the home network can open it. 127.0.0.1 is this machine only.
+Environment=SITE_BIND=0.0.0.0
+# The shared folder. The line below allows writing to it.
+Environment=SITE_FILES=/srv/5reep4thy-com-files
+ReadWritePaths=/srv/5reep4thy-com-files
+Restart=on-failure
+RestartSec=2
+
+# The server needs its own files, its database and network sockets, nothing else.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

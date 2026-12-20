@@ -1,0 +1,38 @@
+#pragma once
+
+#include <boost/asio/io_context.hpp>
+#include <boost/beast/http.hpp>
+
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <string>
+#include <variant>
+
+using RequestHeader = boost::beast::http::request_header<>;
+using ResponseHeader = boost::beast::http::response_header<>;
+using Request = boost::beast::http::request<boost::beast::http::string_body>;
+using Response = boost::beast::http::response<boost::beast::http::string_body>;
+using FileResponse = boost::beast::http::response<boost::beast::http::file_body>;  // sent straight from disk
+using Reply = std::variant<Response, FileResponse>;
+
+// How to store the body of a PUT request, which goes straight to disk.
+struct Upload {
+    std::filesystem::path file;       // created by the server
+    std::function<bool()> has_room;   // asked now and then while the body arrives
+    std::function<Response()> finish;  // called once the whole body is in the file
+};
+
+// All of these are called from several threads at once.
+struct Handlers {
+    std::function<Reply(const Request&)> handle;
+    std::function<std::variant<Response, Upload>(const RequestHeader&)> upload;  // PUT requests
+    std::function<void(const RequestHeader&, ResponseHeader&)> add_headers;      // to every reply
+};
+
+// True when the browser addressed this machine directly, as localhost or by IP address,
+// which is plain HTTP. Any other hostname is taken to come through an HTTPS tunnel.
+bool is_local_request(const RequestHeader& req);
+
+// Starts accepting HTTP/1.1 connections on bind:port. Throws if the port cannot be bound.
+void listen(boost::asio::io_context& io, const std::string& bind, std::uint16_t port, Handlers handlers);

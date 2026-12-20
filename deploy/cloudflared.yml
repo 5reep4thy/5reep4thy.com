@@ -1,0 +1,7 @@
+# Only for using your own domain. Goes in ~/.cloudflared/config.yml; see README.md.
+tunnel: TUNNEL-UUID
+credentials-file: /home/USER/.cloudflared/TUNNEL-UUID.json
+ingress:
+  - hostname: example.com
+    service: http://localhost:8080
+  - service: http_status:404

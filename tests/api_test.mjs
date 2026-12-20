@@ -1,0 +1,373 @@
+// End-to-end test: starts real servers on an empty database and drives the API.
+//   node tests/api_test.mjs   (Node 18 or newer, after building)
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { randomBytes, randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = fileURLToPath(new URL("..", import.meta.url));
+const data = mkdtempSync(join(tmpdir(), "5reep4thy-com-test-"));
+const PORT = 18080, SITE = `http://127.0.0.1:${PORT}`;
+const env = (extra) => ({ ...process.env, SITE_DATA: data, SITE_PORT: String(PORT), ...extra });
+let server, log = "";
+
+// Waits for a line in the server's log, as it can arrive just after the response.
+async function logged(line) {
+  for (let i = 0; i < 100 && !log.split("\n").includes(line); i++) await new Promise((r) => setTimeout(r, 20));
+  assert.ok(log.split("\n").includes(line), `not in the log: ${line}\n${log}`);
+}
+async function start(extra = {}) {
+  log = "";
+  server = spawn(join(root, "build/5reep4thy-com-backend"), { cwd: root, env: env(extra) });
+  await new Promise((resolve, reject) => {
+    server.stdout.on("data", (chunk) => { log += chunk; if (log.includes("Serving")) resolve(); });
+    server.stderr.on("data", (chunk) => process.stderr.write(chunk));
+    server.on("exit", (code) => reject(new Error("server exited: " + code)));
+  });
+}
+const stop = () => new Promise((resolve) => {
+  server.removeAllListeners("exit");
+  server.on("exit", resolve);
+  server.kill();
+});
+const admin = (args, input = "") =>
+  spawnSync(join(root, "build/5reep4thy-com-backend"), args, { cwd: root, env: env(), input, encoding: "utf8" });
+
+// One browser: keeps its own cookie.
+function browser() {
+  const self = { cookie: "", async call(path, body, headers = { "X-Site": "1" }) {
+    const res = await fetch(`${SITE}/api/${path}`, body === undefined
+      ? { headers: { cookie: self.cookie } }
+      : { method: "POST", headers: { ...headers, cookie: self.cookie }, body: JSON.stringify(body) });
+    const set = res.headers.get("set-cookie");
+    if (set) self.cookie = set.split(";")[0];
+    return { status: res.status, set, retry: Number(res.headers.get("retry-after")), ...(await res.json()) };
+  } };
+  return self;
+}
+const raw = (text) => new Promise((resolve) => {
+  let out = "";
+  const socket = connect(PORT, "127.0.0.1", () => socket.write(text));
+  socket.on("data", (d) => (out += d)).on("close", () => resolve(out)).on("error", () => resolve(out));
+});
+const get = (path) => raw(`GET ${path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n`);
+
+const email = "pat@example.com", password = "orbit " + randomUUID(), next = "comet " + randomUUID();
+const a = browser(), b = browser();
+const tests = [];
+const test = (name, run) => tests.push([name, run]);
+
+test("pages, security headers, ETag, HEAD and redirects", async () => {
+  const res = await fetch(SITE + "/");
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get("content-security-policy"), /default-src 'none'/);
+  assert.equal((await fetch(SITE + "/", { headers: { "if-none-match": res.headers.get("etag") } })).status, 304);
+  const head = await fetch(SITE + "/", { method: "HEAD" });
+  assert.equal(head.headers.get("content-length"), String((await res.arrayBuffer()).byteLength));
+  assert.equal((await fetch(SITE + "/account", { redirect: "manual" })).headers.get("location"), "/account/");
+});
+test("files outside web/ are unreachable", async () => {
+  for (const path of ["/../CMakeLists.txt", "/..%2fCMakeLists.txt", "/account/../../data/accounts.db"])
+    assert.match(await get(path), /^HTTP\/1.1 404/, path);
+});
+test("malformed and oversized requests are refused without harm", async () => {
+  await raw("not http\r\n\r\n");
+  assert.match(await raw("POST /api/login HTTP/1.1\r\nHost: localhost\r\nContent-Length: 99999999\r\n\r\n"), /^HTTP\/1.1 413/);
+  const bad = await fetch(SITE + "/api/login", { method: "POST", headers: { "X-Site": "1" }, body: "{nope" });
+  assert.equal(bad.status, 400);
+  assert.equal((await a.call("login", { email: 5, password: null })).status, 400);
+});
+test("sign-up checks the email and password", async () => {
+  for (const bad of ["", "pat", "pat@", "@example.com", "pat@localhost", "a b@example.com", "pat@a@example.com", "<pat>@example.com"])
+    assert.equal((await a.call("signup", { email: bad, password })).status, 400, bad);
+  for (const bad of ["", "elevenchars", "aaaaaaaaaaaaaaaa", email.toUpperCase(), "x1".repeat(600)])
+    assert.equal((await a.call("signup", { email, password: bad })).status, 400, bad);
+});
+test("sign up, stay signed in, and the email is the username in any case", async () => {
+  assert.equal((await a.call("session")).signedIn, false);
+  const created = await a.call("signup", { email: "  Pat@Example.com ", password });
+  assert.equal(created.status, 201);
+  assert.equal(created.email, email);
+  assert.match(created.set, /HttpOnly; SameSite=Lax/);
+  assert.doesNotMatch(created.set, /Secure/);
+  assert.equal((await a.call("session")).email, email);
+  assert.equal((await b.call("signup", { email: "PAT@example.com", password })).status, 409);
+  assert.equal((await b.call("login", { email: "PAT@EXAMPLE.COM", password })).status, 200);
+});
+test("wrong password and unknown email look the same", async () => {
+  const c = browser();
+  const wrong = await c.call("login", { email, password: next });
+  const unknown = await c.call("login", { email: "nobody@example.com", password: next });
+  assert.equal(wrong.status, 403);
+  assert.deepEqual([unknown.status, unknown.error], [wrong.status, wrong.error]);
+  assert.equal(c.cookie, "");
+});
+test("cookie is Secure behind an HTTPS hostname, and works by IP address", async () => {
+  const body = JSON.stringify({ email, password });
+  const login = (host) => raw(`POST /api/login HTTP/1.1\r\nHost: ${host}\r\nX-Site: 1\r\nConnection: close\r\nContent-Length: ${body.length}\r\n\r\n${body}`);
+  for (const host of ["laptop.example.ts.net", "192.168.1.11.example.com"])
+    assert.match(await login(host), /^HTTP\/1.1 200[^]*Set-Cookie: .*; Secure/, host);
+  for (const host of ["192.168.1.11:8080", "[fe80::1]:8080", "localhost"]) {
+    const reply = await login(host);
+    assert.match(reply, /^HTTP\/1.1 200[^]*Set-Cookie: /, host);
+    assert.doesNotMatch(reply, /Secure/, host);
+  }
+});
+test("no session or no header means no access", async () => {
+  const c = browser();
+  for (const path of ["password", "email", "delete-account"]) {
+    assert.equal((await c.call(path, {})).status, 401, path);
+    assert.equal((await a.call(path, { password }, {})).status, 403, path);
+  }
+  c.cookie = "site_session=" + "0".repeat(64);
+  assert.equal((await c.call("session")).signedIn, false);
+});
+test("the database holds no password or session token, and only its owner can read it", async () => {
+  const file = readFileSync(join(data, "accounts.db"), "latin1");
+  assert.ok(file.includes(email) && file.includes("scrypt-16-8-2$"));
+  assert.ok(!file.includes(password) && !file.includes(a.cookie.split("=")[1]));
+  assert.equal(statSync(join(data, "accounts.db")).mode & 0o077, 0);
+});
+test("changing the password needs the old one and signs out other devices", async () => {
+  assert.equal((await a.call("password", { password: next, newPassword: next })).status, 403);
+  assert.equal((await a.call("password", { password, newPassword: "short" })).status, 400);
+  assert.equal((await b.call("session")).signedIn, true);
+  assert.equal((await a.call("password", { password, newPassword: next })).status, 200);
+  assert.equal((await a.call("session")).signedIn, true);
+  assert.equal((await b.call("session")).signedIn, false);
+  assert.equal((await b.call("login", { email, password })).status, 403);
+  assert.equal((await b.call("login", { email, password: next })).status, 200);
+});
+test("changing the email", async () => {
+  const c = browser();
+  assert.equal((await c.call("signup", { email: "sam@example.com", password })).status, 201);
+  assert.equal((await c.call("email", { email: "new@example.com", password: next })).status, 403);
+  assert.equal((await c.call("email", { email, password })).status, 409);
+  assert.equal((await c.call("email", { email: "New@example.com", password })).email, "new@example.com");
+  assert.equal((await browser().call("login", { email: "sam@example.com", password })).status, 403);
+  assert.equal((await browser().call("login", { email: "new@example.com", password })).status, 200);
+});
+test("the log shows account activity but never a password or session token", async () => {
+  await logged("account created: " + email);
+  await logged("signed in: " + email);
+  await logged(`sign-in failed: ${email} (wrong password)`);
+  await logged("sign-in failed: nobody@example.com (no such account)");
+  await logged(`password change failed: ${email} (wrong password)`);
+  await logged("password changed: " + email);
+  await logged("email changed: sam@example.com is now new@example.com");
+  await logged("signed in: new@example.com");  // the latest one, so everything before it has arrived
+  for (const secret of [password, next, a.cookie.split("=")[1], b.cookie.split("=")[1], "scrypt"])
+    assert.ok(!log.includes(secret));
+});
+// Fetch with a signed-in browser's cookie.
+const files = (who, path, init = {}) => fetch(`${SITE}/api/files/${path}`,
+  { ...init, headers: { cookie: who.cookie, "X-Site": "1", ...init.headers } });
+const folder = join(data, "files"), d = browser();
+test("files: everyone with an account shares them, nobody else gets in", async () => {
+  const body = randomBytes(5_000_000), stranger = browser();
+  assert.equal((await d.call("login", { email: "new@example.com", password })).status, 200);
+  for (const init of [{}, { method: "PUT", body }, { method: "DELETE" }])
+    assert.equal((await files(stranger, "a.bin", init)).status, 401);
+  assert.equal((await files(stranger, "")).status, 401);
+
+  const name = "röntgen & <b>#1%.html";
+  assert.equal((await files(a, encodeURIComponent(name), { method: "PUT", body })).status, 201);
+  const [entry, ...rest] = (await (await files(d, "")).json()).entries;
+  assert.deepEqual([entry.name, entry.size, entry.folder, rest.length], [name, body.length, false, 0]);
+  assert.ok(Math.abs(entry.modified - Date.now() / 1000) < 60);
+
+  const got = await files(d, encodeURIComponent(name));
+  assert.equal(got.headers.get("content-type"), "application/octet-stream");
+  assert.match(got.headers.get("content-disposition"), /^attachment; filename\*=UTF-8''r%C3%B6ntgen%20%26%20%3Cb%3E%231%25\.html$/);
+  assert.equal(got.headers.get("x-content-type-options"), "nosniff");
+  assert.ok(body.equals(Buffer.from(await got.arrayBuffer())));
+  await logged(`file uploaded: "${name}" (${body.length} bytes) by ${email}`);
+
+  assert.equal((await files(d, encodeURIComponent(name), { method: "DELETE" })).status, 200);
+  assert.equal((await files(a, encodeURIComponent(name))).status, 404);
+  assert.equal((await files(a, encodeURIComponent(name), { method: "DELETE" })).status, 404);
+  await logged(`file deleted: "${name}" by new@example.com`);
+});
+test("files: uploads never replace anything, and other sites cannot send them", async () => {
+  const put = (path, body, headers) => files(a, path, { method: "PUT", body, headers });
+  assert.equal((await put("empty.txt", "")).status, 201);
+  assert.equal((await put("note.txt", "first")).status, 201);
+  assert.equal((await put("note.txt", randomBytes(3_000_000))).status, 409);
+  assert.equal(await (await files(a, "note.txt")).text(), "first");
+  assert.equal(await (await files(a, "empty.txt")).text(), "");
+  assert.deepEqual((await Promise.all([1, 2, 3, 4].map((n) => put("race.txt", "x" + n)))).map((r) => r.status).sort(), [201, 409, 409, 409]);
+  for (const method of ["PUT", "DELETE"])
+    assert.equal((await files(a, "note.txt", { method, headers: { "X-Site": "" } })).status, 403);
+  assert.equal((await fetch(SITE + "/api/login", { method: "PUT", body: "x", headers: { "X-Site": "1" } })).status, 404);
+  const chunked = await raw(`PUT /api/files/chunked.txt HTTP/1.1\r\nHost: localhost\r\nCookie: ${a.cookie}\r\nX-Site: 1\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n`);
+  assert.match(chunked, /^HTTP\/1.1 201/);
+  assert.equal(await (await files(a, "chunked.txt")).text(), "abcde");
+  const huge = await raw(`PUT /api/files/huge HTTP/1.1\r\nHost: localhost\r\nCookie: ${a.cookie}\r\nX-Site: 1\r\nContent-Length: 999999999999999\r\n\r\n`);
+  assert.match(huge, /^HTTP\/1.1 507/);
+  assert.deepEqual(readdirSync(folder).sort(), ["chunked.txt", "empty.txt", "note.txt", "race.txt"], "no leftovers");
+});
+test("files: nothing outside the folder can be reached", async () => {
+  mkdirSync(join(folder, "trip 1"));
+  symlinkSync(data, join(folder, "out"));
+  symlinkSync(join(data, "accounts.db"), join(folder, "db"));
+  writeFileSync(join(folder, ".hidden"), "x");
+  assert.equal((await files(a, "trip%201/pic.txt", { method: "PUT", body: "pic" })).status, 201);
+  assert.equal(await (await files(a, "trip%201/pic.txt")).text(), "pic");
+  assert.deepEqual((await (await files(a, "trip%201/")).json()).entries.map((e) => e.name), ["pic.txt"]);
+  const names = (await (await files(a, "")).json()).entries.map((e) => e.name);
+  assert.ok(names.includes("trip 1") && !names.some((name) => ["out", "db", ".hidden"].includes(name)));
+  const bad = ["../accounts.db", "%2e%2e/accounts.db", "..%2faccounts.db", "trip%201/../../accounts.db", "out/accounts.db", "out/", "db",
+    ".hidden", "%00", "a%0Ab", "a%ff", "a%2", "note.txt/x", "//etc/passwd", "missing/x", "trip%201"];
+  for (const path of bad) {
+    for (const method of ["GET", "DELETE", "PUT", "POST"]) {
+      const reply = await raw(`${method} /api/files/${path} HTTP/1.1\r\nHost: localhost\r\nCookie: ${a.cookie}\r\nX-Site: 1\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+      assert.match(reply, /^HTTP\/1.1 4\d\d/, `${method} ${path}`);
+    }
+  }
+  assert.equal((await a.call("session")).signedIn, true);
+});
+test("files: folders can be made, renamed, moved and deleted, replacing nothing", async () => {
+  const post = (path, to, headers) => files(a, path, { method: "POST", body: to === undefined ? "" : JSON.stringify({ to }), headers });
+  const remove = (path) => files(a, path, { method: "DELETE" });
+  const names = async (path = "") => (await (await files(a, path)).json()).entries.map((e) => e.name).sort();
+  const status = async (reply) => (await reply).status;
+  assert.equal(await status(post("box/")), 201);
+  assert.equal(await status(post("box/")), 409);
+  assert.equal(await status(post("box/in/")), 201);
+  assert.equal(await status(files(a, "box/one.txt", { method: "PUT", body: "one" })), 201);
+  assert.equal(await status(files(a, "box/two.txt", { method: "PUT", body: "two" })), 201);
+
+  assert.equal(await status(post("box/one.txt", "box/two.txt")), 409);
+  assert.equal(await (await files(a, "box/two.txt")).text(), "two");
+  assert.equal(await status(post("box/one.txt", "box/in/%C3%BCno.txt")), 200);
+  assert.deepEqual(await names("box/in/"), ["üno.txt"]);
+  await logged(`moved: "box/one.txt" to "box/in/üno.txt" by ${email}`);
+  assert.equal(await status(post("box", "box/in/box")), 400, "into itself");
+  assert.equal(await status(post("trip%201", "box/in")), 409);
+  assert.equal(await status(post("box", "crate")), 200);
+  assert.deepEqual(await names("crate/"), ["in", "two.txt"]);
+
+  for (const to of ["../x", "out/x", ".x", "a%2Fb", "", "missing/x", 5, undefined])
+    assert.equal(await status(post("crate/two.txt", to)), 400, String(to));
+  for (const from of ["db", "out", "nothing"]) assert.equal(await status(post(from, "y")), 404, from);
+  assert.equal(await status(post("", "y")), 400);
+  assert.equal(await status(remove("")), 400);
+  assert.equal(await status(remove("out/")), 404);
+  assert.equal(await status(post("sneaky/", undefined, { "X-Site": "" })), 403);
+
+  symlinkSync(data, join(folder, "crate/in/link"));
+  assert.equal(await status(remove("crate/")), 200);
+  assert.ok(!(await names()).includes("crate"));
+  assert.ok(readdirSync(data).includes("accounts.db"), "what a link points to must survive");
+  await logged(`folder deleted: "crate" with 4 items by ${email}`);
+});
+test("files: an interrupted upload leaves nothing behind", async () => {
+  const partial = () => readdirSync(folder).filter((name) => name.startsWith(".uploading-")).length;
+  const until = async (done) => { for (let i = 0; i < 100 && !done(); i++) await new Promise((r) => setTimeout(r, 20)); assert.ok(done()); };
+  const socket = connect(PORT, "127.0.0.1");
+  socket.on("error", () => {});
+  socket.write(`PUT /api/files/half.bin HTTP/1.1\r\nHost: localhost\r\nCookie: ${a.cookie}\r\nX-Site: 1\r\nContent-Length: 1000000\r\n\r\nabc`);
+  await until(() => partial() === 1);
+  assert.ok(!(await (await files(a, "")).json()).entries.some((e) => /half|uploading/.test(e.name)));
+  socket.destroy();
+  await until(() => partial() === 0);
+  assert.equal((await files(a, "half.bin")).status, 404);
+  writeFileSync(join(folder, ".uploading-old"), "x");  // as after a power cut; gone at the next start
+});
+test("sign out and delete account", async () => {
+  const old = b.cookie;
+  await b.call("logout", {});
+  b.cookie = old;
+  assert.equal((await b.call("session")).signedIn, false, "the old cookie must be dead");
+  const c = browser();
+  await c.call("login", { email: "new@example.com", password });
+  const cookie = c.cookie;
+  assert.equal((await c.call("delete-account", { password: next })).status, 403);
+  assert.equal((await c.call("delete-account", { password })).status, 200);
+  c.cookie = cookie;
+  assert.equal((await c.call("session")).signedIn, false);
+  assert.equal((await c.call("login", { email: "new@example.com", password })).status, 403);
+  await logged("account deletion failed: new@example.com (wrong password)");
+  await logged("account deleted: new@example.com");
+});
+test("command line: list, reset a password, delete", async () => {
+  assert.match(admin(["users"]).stdout, /^\d{4}-\d\d-\d\d  pat@example.com\n$/);
+  assert.equal(admin(["set-password", email], `${password}\nother\n`).status, 1);
+  assert.equal(admin(["set-password", "nobody@example.com"]).status, 1);
+  const reset = admin(["set-password", email], `${password}\n${password}\n`);
+  assert.equal(reset.status, 0, reset.stderr);
+  assert.ok(!reset.stdout.includes(password));
+  assert.equal((await a.call("session")).signedIn, false, "a reset must end sessions in the running server");
+  assert.equal((await a.call("login", { email, password })).status, 200);
+  assert.equal(admin(["nonsense"]).status, 2);
+});
+test("accounts and sessions survive a restart; sign-up is closed by default", async () => {
+  await stop();
+  await start();
+  assert.equal((await a.call("session")).email, email);
+  assert.ok(!readdirSync(folder).includes(".uploading-old"));
+  assert.equal((await browser().call("session")).signupOpen, false);
+  assert.equal((await browser().call("signup", { email: "late@example.com", password })).status, 403);
+});
+test("the owner can add people while sign-up is closed", async () => {
+  const added = admin(["add-user", "Friend@Example.com"], `${password}\n${password}\n`);
+  assert.equal(added.status, 0, added.stderr);
+  assert.ok(!added.stdout.includes(password));
+  assert.equal((await browser().call("login", { email: "friend@example.com", password })).status, 200);
+  assert.equal(admin(["add-user", "friend@example.com"], `${next}\n${next}\n`).status, 1);
+  assert.equal((await browser().call("login", { email: "friend@example.com", password })).status, 200, "must not be overwritten");
+  assert.equal(admin(["add-user", "nonsense"], `${password}\n${password}\n`).status, 1);
+  assert.equal(admin(["add-user", "short@example.com"], "short\nshort\n").status, 1);
+});
+test("guessing is limited per email, also in parallel, without blocking others", async () => {
+  const target = "target@example.com";
+  let allowed = 0;
+  for (let round = 0; round < 8; round++)
+    for (const r of await Promise.all([1, 2].map(() => browser().call("login", { email: target, password: next }))))
+      if (r.status === 403) allowed++;
+  assert.equal(allowed, 5);
+  const locked = await browser().call("login", { email: target, password: next });
+  assert.equal(locked.status, 429);
+  assert.ok(locked.retry > 15);
+  await logged(`sign-in failed: ${target} (no such account), paused for 30 s`);
+  assert.equal((await browser().call("login", { email, password })).status, 200);
+});
+test("a flood of sign-ins is shed while pages stay fast", async () => {
+  const flood = Promise.all(Array.from({ length: 40 }, (_, i) =>
+    browser().call("login", { email: `user${i}@example.com`, password })));
+  const before = performance.now();
+  assert.equal((await fetch(SITE + "/")).status, 200);
+  const took = performance.now() - before;
+  const statuses = (await flood).map((r) => r.status);
+  assert.ok(statuses.includes(503), "extra sign-ins should be turned away");
+  assert.ok(took < 1000, `homepage took ${took} ms`);
+});
+test("the overall limit is logged once, and refused attempts add nothing", async () => {
+  let reply;
+  for (let i = 0; i < 150 && reply?.status !== 429; i++)
+    reply = await browser().call("login", { email: `guess${i}@example.com`, password: next });
+  assert.equal(reply.status, 429);
+  await logged(`too many wrong passwords overall: all sign-ins paused for ${reply.retry} s`);
+  const before = log;
+  for (let i = 0; i < 5; i++) assert.equal((await browser().call("login", { email, password })).status, 429);
+  await stop();
+  assert.equal(log, before);
+  await start();
+});
+
+let failed = 0;
+try {
+  await start({ SITE_SIGNUP: "open" });
+  for (const [name, run] of tests) {
+    try { await run(); console.log("ok    " + name); }
+    catch (error) { failed++; console.log("FAIL  " + name + "\n" + error.stack); }
+  }
+} finally {
+  await stop();
+  rmSync(data, { recursive: true, force: true });
+}
+process.exit(failed ? 1 : 0);

@@ -1,0 +1,114 @@
+:root {
+  --space: #060911;
+  --panel: #0d1422;
+  --line: #26334a;
+  --starlight: #eef1f6;
+  --dim: #a3b0c5;
+  --sunlit: #ffb866;   /* sunlight on satellite foil: links and actions */
+  --alarm: #ff8f80;
+  --display: Futura, "Jost", "Century Gothic", "URW Gothic", "Avenir Next", sans-serif;
+  --body: "Avenir Next", Avenir, "Segoe UI", "Noto Sans", system-ui, sans-serif;
+  color-scheme: dark;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+html { background: var(--space); scroll-behavior: smooth; }
+body {
+  margin: 0;
+  color: var(--starlight);
+  font: 400 1.0625rem/1.6 var(--body);
+  min-height: 100vh;
+}
+
+#sky { position: fixed; inset: 0; width: 100%; height: 100%; z-index: -1; display: block; }
+
+h1, h2, h3 { font-family: var(--display); font-weight: 500; text-wrap: balance; }
+h1 { font-size: clamp(2.9rem, 7.2vw, 6.25rem); line-height: 0.98; letter-spacing: -0.02em; margin: 0; }
+h2 { font-size: 1.9rem; line-height: 1.15; margin: 0 0 1.5rem; }
+h3 { font-size: 1.2rem; margin: 0 0 0.25rem; }
+p { margin: 0; }
+
+a { color: var(--sunlit); text-underline-offset: 0.25em; text-decoration-thickness: 1px; }
+a:hover { text-decoration-thickness: 2px; }
+:focus-visible { outline: 2px solid var(--sunlit); outline-offset: 3px; border-radius: 2px; }
+
+.hero {
+  min-height: 100vh;
+  min-height: 100svh;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1.5rem;
+}
+main { padding: 0 clamp(1.25rem, 6vw, 6rem); }
+.lede { max-width: 26rem; font-size: 1.2rem; line-height: 1.5; }
+nav { display: flex; flex-wrap: wrap; gap: 0.5rem 1.75rem; }
+nav a { padding: 0.4rem 0; }
+
+.home section { max-width: 34rem; padding: 4.5rem 0; }
+.home article + article { margin-top: 1.75rem; }
+.home section:last-child { padding-bottom: 8rem; }
+.home section ul { list-style: none; margin: 0; padding: 0; font-size: 1.2rem; }
+.home dl { margin: 0; display: grid; grid-template-columns: 7rem 1fr; gap: 0.75rem 1rem; }
+.home dt { color: var(--dim); }
+.home dd { margin: 0; }
+
+/* Labels that follow the satellites. The same links are in the nav above. */
+#satellites { position: fixed; inset: 0; overflow: hidden; pointer-events: none; z-index: 1; }
+#satellites a {
+  position: absolute;
+  left: -28px;
+  top: -28px;
+  height: 56px;
+  padding: 0 0.5rem 0 62px;
+  display: flex;
+  align-items: center;
+  font-size: 0.9375rem;
+  color: var(--starlight);
+  text-decoration: none;
+  text-shadow: 0 0 6px var(--space), 0 0 2px var(--space);
+  pointer-events: auto;
+  will-change: transform, opacity;
+}
+#satellites a::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 56px;
+  height: 56px;
+  border: 1px solid var(--sunlit);
+  border-radius: 50%;
+  opacity: 0;
+  transform: scale(1.35);
+  transition: opacity 0.18s, transform 0.18s;
+}
+/* Mirrored about the satellite, which stays at the label's origin. */
+#satellites a.flip { left: auto; right: calc(100% - 28px); padding: 0 62px 0 0.5rem; }
+#satellites a.flip::before { left: auto; right: 0; }
+#satellites a:hover { color: var(--sunlit); }
+#satellites a:hover::before { opacity: 1; transform: none; }
+
+button, input, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+.quiet {
+  background: none;
+  border: 0;
+  padding: 0.5rem 0.25rem;
+  color: var(--dim);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.25em;
+}
+.quiet:hover { color: var(--starlight); }
+#motion { position: fixed; right: clamp(1.25rem, 3vw, 2.5rem); bottom: 1rem; font-size: 0.875rem; z-index: 2; }
+
+@media (max-width: 700px), (max-aspect-ratio: 11/10) {
+  .home .hero { justify-content: flex-start; padding-top: 13vh; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before { transition: none !important; }
+}

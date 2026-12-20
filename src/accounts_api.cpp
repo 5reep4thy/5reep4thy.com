@@ -1,0 +1,283 @@
+#include "accounts_api.h"
+
+#include "accounts.h"
+#include "api.h"
+#include "crypto.h"
+
+#include <algorithm>
+#include <stdexcept>
+#include <utility>
+
+namespace http = boost::beast::http;
+namespace json = boost::json;
+using namespace std::chrono_literals;
+using api::error;
+using api::log;
+using api::reply;
+
+namespace {
+
+constexpr int kFreeFailures = 5;         // wrong passwords for one email before lockouts begin
+constexpr int kFailuresPerMinute = 60;   // over all emails
+constexpr int kSignupsPerHour = 20;
+constexpr std::int64_t kMaxUsers = 10'000;
+constexpr std::string_view kCookie = "site_session";
+constexpr std::string_view kWrongCurrent = "That is not your current password.";
+
+struct BadRequest : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
+Response busy() {
+    return error(http::status::service_unavailable, "The server is busy. Try again in a moment.");
+}
+
+json::object parse_body(const Request& req) {
+    boost::system::error_code ec;
+    auto value = json::parse(req.body(), ec);
+    if (ec || !value.is_object()) throw BadRequest("Expected a JSON object.");
+    return std::move(value.as_object());
+}
+
+std::string text_field(const json::object& body, std::string_view name) {
+    const auto* value = body.if_contains(name);
+    if (!value || !value->is_string()) throw BadRequest("Missing field: " + std::string(name));
+    return std::string(value->as_string());
+}
+
+std::string email_field(const json::object& body) {
+    auto email = accounts::normalize_email(text_field(body, "email"));
+    if (!email) throw BadRequest("Enter a valid email address.");
+    return *email;
+}
+
+std::string new_password_field(const json::object& body, std::string_view name, const std::string& email) {
+    auto password = text_field(body, name);
+    if (const auto problem = accounts::password_problem(password, email); !problem.empty())
+        throw BadRequest(problem);
+    return password;
+}
+
+std::string session_cookie(const RequestHeader& req) {
+    std::string_view cookies = req[http::field::cookie];
+    while (!cookies.empty()) {
+        const auto end = cookies.find(';');
+        auto pair = cookies.substr(0, end);
+        cookies = end == std::string_view::npos ? std::string_view{} : cookies.substr(end + 1);
+        while (pair.starts_with(' ')) pair.remove_prefix(1);
+        if (pair.size() > kCookie.size() && pair.starts_with(kCookie) && pair[kCookie.size()] == '=')
+            return std::string(pair.substr(kCookie.size() + 1));
+    }
+    return {};
+}
+
+std::string cookie_header(const RequestHeader& req, const std::string& token) {
+    std::string cookie = std::string(kCookie) + "=" + token + "; Path=/api; HttpOnly; SameSite=Lax";
+    cookie += token.empty() ? "; Max-Age=0" : "; Max-Age=2592000";
+    // Browsers drop Secure cookies on plain HTTP; Safari does even on localhost.
+    if (!is_local_request(req)) cookie += "; Secure";
+    return cookie;
+}
+
+struct Release {
+    std::counting_semaphore<2>& semaphore;
+    ~Release() { semaphore.release(); }
+};
+
+}  // namespace
+
+long GuessLimiter::begin(const std::string& email) {
+    const auto now = Clock::now();
+    const auto seconds_until = [&](Clock::time_point when) {
+        return std::max<long>(0, static_cast<long>(std::chrono::ceil<std::chrono::seconds>(when - now).count()));
+    };
+    std::lock_guard lock(mutex_);
+    if (now - minute_ >= 1min) {
+        minute_ = now;
+        failures_this_minute_ = 0;
+        limit_logged_ = false;
+        std::erase_if(entries_, [&](const auto& e) { return now - e.second.last > 1h; });
+    }
+    if (failures_this_minute_ >= kFailuresPerMinute) {
+        const long wait = std::max(1L, seconds_until(minute_ + 1min));
+        if (!std::exchange(limit_logged_, true))
+            log("too many wrong passwords overall: all sign-ins paused for " + std::to_string(wait) + " s");
+        return wait;
+    }
+
+    auto& entry = entries_[email];
+    if (const long wait = seconds_until(entry.locked_until)) return wait;
+    ++failures_this_minute_;
+    entry.last = now;
+    if (++entry.failures >= kFreeFailures)  // 30 s, 60 s, 2 min ... capped at 16 min
+        entry.locked_until = now + std::chrono::seconds(30L << std::min(entry.failures - kFreeFailures, 5));
+    return 0;
+}
+
+void GuessLimiter::succeeded(const std::string& email) {
+    std::lock_guard lock(mutex_);
+    entries_.erase(email);
+    if (failures_this_minute_ > 0) --failures_this_minute_;
+}
+
+long GuessLimiter::pause(const std::string& email) {
+    std::lock_guard lock(mutex_);
+    const auto entry = entries_.find(email);
+    if (entry == entries_.end()) return 0;
+    const auto left = std::chrono::ceil<std::chrono::seconds>(entry->second.locked_until - Clock::now());
+    return std::max<long>(0, static_cast<long>(left.count()));
+}
+
+AccountsApi::AccountsApi(Store& store, bool signup_open)
+    : store_(store), signup_open_(signup_open), decoy_hash_(crypto::hash_password(crypto::random_hex(16))) {}
+
+Response AccountsApi::handle(const Request& req, std::string_view path) {
+    try {
+        if (req.method() == http::verb::get && path == "session") return session(req);
+        if (req.method() != http::verb::post) return error(http::status::not_found, "No such endpoint.");
+
+        // Other sites cannot send a custom header here without a CORS preflight, which is
+        // never granted. Together with the SameSite cookie this stops cross-site requests.
+        if (req["X-Site"] != "1") return error(http::status::forbidden, "Missing X-Site header.");
+
+        if (path == "signup") return signup(req);
+        if (path == "login") return login(req);
+        if (path == "logout") return logout(req);
+
+        const auto user = signed_in_user(req);
+        if (!user) return error(http::status::unauthorized, "Sign in first.");
+        if (path == "password") return change_password(req, *user);
+        if (path == "email") return change_email(req, *user);
+        if (path == "delete-account") return delete_account(req, *user);
+    } catch (const BadRequest& e) {
+        return error(http::status::bad_request, e.what());
+    }
+    return error(http::status::not_found, "No such endpoint.");
+}
+
+Response AccountsApi::session(const Request& req) {
+    if (const auto user = signed_in_user(req))
+        return reply(http::status::ok,
+                     {{"signedIn", true}, {"email", user->email}, {"createdAt", user->created_at}});
+    return reply(http::status::ok, {{"signedIn", false}, {"signupOpen", signup_open_}});
+}
+
+Response AccountsApi::signup(const Request& req) {
+    if (!signup_open_) return error(http::status::forbidden, "New accounts are closed on this site.");
+    const auto body = parse_body(req);
+    const auto email = email_field(body);
+    const auto password = new_password_field(body, "password", email);
+
+    const auto taken = [] {
+        return error(http::status::conflict, "That email already has an account. Sign in instead.");
+    };
+    if (!hashing_.try_acquire()) return busy();
+    Release release{hashing_};
+    {
+        std::lock_guard lock(signup_mutex_);
+        const auto now = std::chrono::steady_clock::now();
+        if (now - signup_hour_ >= 1h) {
+            signup_hour_ = now;
+            signups_this_hour_ = 0;
+        }
+        // Attempts count too, or this would be a fast way to test which emails have accounts.
+        if (++signups_this_hour_ > kSignupsPerHour || store_.user_count() >= kMaxUsers)
+            return error(http::status::too_many_requests, "Too many new accounts right now. Try again later.");
+    }
+    if (store_.user_by_email(email)) return taken();
+    if (!store_.create_user(email, crypto::hash_password(password))) return taken();
+    const auto user = store_.user_by_email(email);
+    if (!user) return busy();
+    log("account created: " + email);
+    return start_session(req, *user, reply(http::status::created, {{"email", email}}));
+}
+
+Response AccountsApi::login(const Request& req) {
+    const auto body = parse_body(req);
+    const auto email = email_field(body);
+    const auto user = store_.user_by_email(email);
+    return with_password("sign-in", user, email, text_field(body, "password"), "Wrong email or password.", [&] {
+        auto res = start_session(req, *user, reply(http::status::ok, {{"email", email}}));
+        if (res.result() == http::status::ok) log("signed in: " + email);
+        return res;
+    });
+}
+
+Response AccountsApi::logout(const Request& req) {
+    store_.delete_session(crypto::sha256_hex(session_cookie(req)));
+    auto res = reply(http::status::ok, {{"ok", true}});
+    res.set(http::field::set_cookie, cookie_header(req, ""));
+    return res;
+}
+
+Response AccountsApi::change_password(const Request& req, const User& user) {
+    const auto body = parse_body(req);
+    const auto password = new_password_field(body, "newPassword", user.email);
+    return with_password("password change", user, user.email, text_field(body, "password"), kWrongCurrent, [&] {
+        User updated = user;
+        updated.password_hash = crypto::hash_password(password);
+        if (!store_.set_password(user, updated.password_hash))
+            return error(http::status::conflict, "Your password was just changed elsewhere. Sign in again.");
+        log("password changed: " + user.email);
+        return start_session(req, updated, reply(http::status::ok, {{"ok", true}}));
+    });
+}
+
+Response AccountsApi::change_email(const Request& req, const User& user) {
+    const auto body = parse_body(req);
+    const auto email = email_field(body);
+    return with_password("email change", user, user.email, text_field(body, "password"), kWrongCurrent, [&] {
+        if (!store_.set_email(user.id, email))
+            return error(http::status::conflict, "That email already has an account.");
+        log("email changed: " + user.email + " is now " + email);
+        return reply(http::status::ok, {{"email", email}});
+    });
+}
+
+Response AccountsApi::delete_account(const Request& req, const User& user) {
+    const auto password = text_field(parse_body(req), "password");
+    return with_password("account deletion", user, user.email, password, kWrongCurrent, [&] {
+        store_.delete_user(user.id);
+        log("account deleted: " + user.email);
+        auto res = reply(http::status::ok, {{"ok", true}});
+        res.set(http::field::set_cookie, cookie_header(req, ""));
+        return res;
+    });
+}
+
+std::optional<User> AccountsApi::signed_in_user(const RequestHeader& req) {
+    const auto token = session_cookie(req);
+    return token.empty() ? std::nullopt : store_.user_by_session(crypto::sha256_hex(token));
+}
+
+Response AccountsApi::start_session(const Request& req, const User& user, Response res) {
+    const auto token = crypto::random_hex(32);
+    if (!store_.create_session(user, crypto::sha256_hex(token)))
+        return error(http::status::conflict, "Your password was just changed elsewhere. Sign in again.");
+    res.set(http::field::set_cookie, cookie_header(req, token));
+    return res;
+}
+
+Response AccountsApi::with_password(std::string_view action, const std::optional<User>& user,
+                                    const std::string& email, const std::string& password,
+                                    std::string_view if_wrong,
+                                    const std::function<Response()>& then) {
+    if (password.size() > 1024) throw BadRequest("That password is too long.");
+    if (!hashing_.try_acquire()) return busy();
+    Release release{hashing_};
+    if (const long wait = guesses_.begin(email)) {
+        auto res = error(http::status::too_many_requests,
+                         "Too many wrong passwords. Try again in " + std::to_string(wait) + " seconds.");
+        res.set(http::field::retry_after, std::to_string(wait));
+        return res;
+    }
+    const bool correct = crypto::verify_password(password, user ? user->password_hash : decoy_hash_);
+    if (!user || !correct) {
+        auto line = std::string(action) + " failed: " + email + (user ? " (wrong password)" : " (no such account)");
+        if (const long pause = guesses_.pause(email)) line += ", paused for " + std::to_string(pause) + " s";
+        log(line);
+        return error(http::status::forbidden, if_wrong);
+    }
+    guesses_.succeeded(email);
+    return then();
+}

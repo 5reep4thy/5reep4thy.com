@@ -1,0 +1,71 @@
+#pragma once
+
+#include "server.h"
+#include "store.h"
+
+#include <chrono>
+#include <functional>
+#include <mutex>
+#include <optional>
+#include <semaphore>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+
+// Slows down password guessing. Every attempt counts as a failure until it succeeds,
+// so parallel guesses cannot get past the limits.
+class GuessLimiter {
+public:
+    // Seconds to wait before this email may be tried, or 0 to go ahead.
+    long begin(const std::string& email);
+    void succeeded(const std::string& email);
+    // Seconds this email is paused for after a wrong password, or 0.
+    long pause(const std::string& email);
+
+private:
+    using Clock = std::chrono::steady_clock;
+    struct Entry {
+        int failures = 0;
+        Clock::time_point locked_until{}, last{};
+    };
+    std::mutex mutex_;
+    std::unordered_map<std::string, Entry> entries_;
+    Clock::time_point minute_{};  // start of the current one-minute window, over all emails
+    int failures_this_minute_ = 0;
+    bool limit_logged_ = false;
+};
+
+// The JSON API under /api/.
+class AccountsApi {
+public:
+    AccountsApi(Store& store, bool signup_open);
+
+    Response handle(const Request& req, std::string_view path);
+    std::optional<User> signed_in_user(const RequestHeader& req);
+
+private:
+    Response session(const Request& req);
+    Response signup(const Request& req);
+    Response login(const Request& req);
+    Response logout(const Request& req);
+    Response change_password(const Request& req, const User& user);
+    Response change_email(const Request& req, const User& user);
+    Response delete_account(const Request& req, const User& user);
+
+    Response start_session(const Request& req, const User& user, Response res);
+    // Runs `then` if the password is right; otherwise logs that `action` failed and
+    // answers with `if_wrong`.
+    Response with_password(std::string_view action, const std::optional<User>& user, const std::string& email,
+                           const std::string& password, std::string_view if_wrong,
+                           const std::function<Response()>& then);
+
+    Store& store_;
+    const bool signup_open_;
+    const std::string decoy_hash_;  // checked for unknown emails, so both take equally long
+    GuessLimiter guesses_;
+    std::counting_semaphore<2> hashing_{2};  // each hash takes 64 MiB
+
+    std::mutex signup_mutex_;
+    std::chrono::steady_clock::time_point signup_hour_{};
+    int signups_this_hour_ = 0;
+};

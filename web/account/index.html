@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Account</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/account/account.css">
+  <script type="module" src="/backdrop.js"></script>
+  <script type="module" src="/account/account.js"></script>
+</head>
+<body class="account">
+  <canvas id="sky" aria-hidden="true"></canvas>
+
+  <header class="bar">
+    <a href="/">Homepage</a>
+    <button type="button" class="quiet" id="sign-out" hidden>Sign out</button>
+  </header>
+
+  <main>
+    <p id="notice" role="status" hidden></p>
+
+    <form id="login" hidden>
+      <h1>Sign in</h1>
+      <label>Email <input name="email" type="email" autocomplete="username" required></label>
+      <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+      <p class="form-error" role="alert" hidden></p>
+      <button class="primary">Sign in</button>
+      <p class="switch" id="to-signup">New here? <button type="button" class="quiet" data-show="signup">Create an account</button></p>
+    </form>
+
+    <form id="signup" hidden>
+      <h1>Create an account</h1>
+      <label>Email <input name="email" type="email" autocomplete="username" maxlength="254" required></label>
+      <label>Password <input name="password" type="password" autocomplete="new-password" minlength="12" required></label>
+      <p class="hint">At least 12 characters. A few unrelated words work well.</p>
+      <label>Repeat password <input name="repeat" type="password" autocomplete="new-password" required></label>
+      <p class="form-error" role="alert" hidden></p>
+      <button class="primary">Create account</button>
+      <p class="switch">Already have an account? <button type="button" class="quiet" data-show="login">Sign in</button></p>
+    </form>
+
+    <div id="settings" hidden>
+      <h1>Your account</h1>
+      <div class="who">
+        <p>Signed in as <strong id="email"></strong></p>
+        <p><a href="/files/">Open files</a></p>
+      </div>
+
+      <form id="password">
+        <h2>Change password</h2>
+        <input type="email" name="username" autocomplete="username" hidden>
+        <label>Current password <input name="current" type="password" autocomplete="current-password" required></label>
+        <label>New password <input name="password" type="password" autocomplete="new-password" minlength="12" required></label>
+        <label>Repeat new password <input name="repeat" type="password" autocomplete="new-password" required></label>
+        <p class="hint">This signs you out on every other device.</p>
+        <p class="form-error" role="alert" hidden></p>
+        <button class="primary">Change password</button>
+      </form>
+
+      <form id="change-email">
+        <h2>Change email</h2>
+        <label>New email <input name="email" type="email" autocomplete="email" maxlength="254" required></label>
+        <label>Password <input name="current" type="password" autocomplete="current-password" required></label>
+        <p class="form-error" role="alert" hidden></p>
+        <button class="primary">Change email</button>
+      </form>
+
+      <form id="delete">
+        <h2>Delete account</h2>
+        <p>This removes your email and password from this site. It cannot be undone.</p>
+        <label>Password <input name="current" type="password" autocomplete="current-password" required></label>
+        <p class="form-error" role="alert" hidden></p>
+        <button class="primary danger">Delete account</button>
+      </form>
+    </div>
+  </main>
+</body>
+</html>
