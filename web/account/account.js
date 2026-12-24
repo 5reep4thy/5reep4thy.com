@@ -35,6 +35,8 @@ function showSettings(email) {
   show("settings");
   $("#email").textContent = email;
   $("#password").elements.username.defaultValue = email; // tells password managers which account
+  $("#photos").hidden = true;
+  loadPhotos();
 }
 
 function notice(message = "") {
@@ -100,6 +102,52 @@ onSubmit("delete", async ({ current }) => {
   notice("Account deleted.");
 });
 
+// The switch for the photo server, which only admins get to see.
+let photosTimer, photosSince = 0;
+
+function showPhotos({ on, running, url }) {
+  if ($("#settings").hidden) return; // signed out meanwhile
+  $("#photos").hidden = false;
+  $("#photos-on").checked = on;
+  const settled = on === running;
+  photosSince = settled ? 0 : photosSince || Date.now();
+  const slow = photosSince && Date.now() - photosSince > 180_000;
+  $("#photos-state").textContent =
+    settled ? (on ? "On. Phones can back up." : "Off. Phones wait, and back up once it is on again.")
+    : slow ? "This is taking longer than usual. The log on the server says why: sudo journalctl -u ormas"
+    : on ? "Starting. This can take a minute or two." : "Stopping.";
+  $("#photos-open").hidden = !(on && running);
+  $("#photos-open a").href = url;
+  clearTimeout(photosTimer);
+  if (!settled) photosTimer = setTimeout(loadPhotos, slow ? 15_000 : 2_000);
+}
+
+async function loadPhotos() {
+  clearTimeout(photosTimer);
+  try {
+    showPhotos(await api("photos"));
+  } catch {
+    // Not an admin, or there is no photo server. If it was already shown, keep trying.
+    if (!$("#photos").hidden && !$("#settings").hidden) photosTimer = setTimeout(loadPhotos, 5_000);
+  }
+}
+
+$("#photos-on").addEventListener("change", async ({ target }) => {
+  const on = target.checked;
+  target.disabled = true;
+  clearTimeout(photosTimer);
+  photosSince = 0;
+  formError($("#photos"), "");
+  try {
+    showPhotos(await api("photos", { on }));
+  } catch (error) {
+    target.checked = !on;
+    formError($("#photos"), error.message);
+  } finally {
+    target.disabled = false;
+  }
+});
+
 $("#sign-out").addEventListener("click", async () => {
   try {
     await api("logout", {});
@@ -112,8 +160,19 @@ $("#sign-out").addEventListener("click", async () => {
 for (const button of document.querySelectorAll("[data-show]"))
   button.addEventListener("click", () => { notice(); show(button.dataset.show); });
 
+// Why Google sign-in sent the visitor back here without signing them in.
+const googleProblems = {
+  "not-added": "That Google account has not been added to this site. Ask the owner to add its email.",
+  cancelled: "Google sign-in was cancelled.",
+  failed: "Google sign-in did not work. Try again, or use your password.",
+};
+const googleProblem = googleProblems[new URLSearchParams(location.search).get("google")];
+if (location.search) history.replaceState(null, "", location.pathname);
+
 try {
   const session = await api("session");
+  $("#google").hidden = !session.google;
+  if (googleProblem) notice(googleProblem);
   signupOpen = session.signupOpen ?? signupOpen;
   if (session.signedIn) showSettings(session.email);
   else show("login");

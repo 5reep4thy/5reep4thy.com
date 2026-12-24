@@ -1,6 +1,6 @@
 # Homepage
 
-A personal homepage set in space, with user accounts, served by a small C++20 server.
+A personal homepage set in space, with app releases to download and user accounts, served by a small C++20 server.
 
 ## Run it
 
@@ -19,6 +19,12 @@ Needs CMake, a C++20 compiler, OpenSSL 3 or newer, SQLite and Boost headers. Boo
 | `SITE_SIGNUP` | `closed` | `open` lets any visitor create an account |
 | `SITE_DATA` | `data` | Where `accounts.db` is kept |
 | `SITE_FILES` | `data/files` | The shared folder |
+| `SITE_RELEASES` | `data/releases` | Published builds |
+| `SITE_GOOGLE_ID`, `SITE_GOOGLE_SECRET` | | Turn on Google sign-in |
+| `SITE_ORIGIN` | `http://localhost:8080` | The public address, which Google sends people back to |
+| `SITE_PHOTOS_SWITCH` | | The file that holds `on` or `off` for the photo server. Without it there is no switch |
+| `SITE_PHOTOS_URL` | `http://localhost:2283` | Where people open the photo server |
+| `SITE_PHOTOS_PORT` | `2283` | Where it answers on this machine |
 | `SITE_WEB` | `web` | |
 
 ## Accounts
@@ -54,6 +60,32 @@ Back up by stopping the server and copying `accounts.db`.
 
 To act on who is signed in, page scripts can read `/api/session`. To protect something, check the session in the C++ server, as `AccountsApi::handle` does: hiding it in the page alone protects nothing.
 
+### Google sign-in
+
+People you have added can also use **Continue with Google**, if the email you added is that of their Google account. Nobody else gets in, even when they have a Google account. Passwords keep working.
+
+- The first time, the account is tied to that exact Google account, and stays tied if the email later changes on either side. To undo it, delete the account and add it again.
+- An email that someone set for themselves on the account page is not trusted for this. `users` shows who can use Google: `allowed`, `linked` (has used it) or `no`.
+- Accounts from before this feature count as added by you. Check the list with `users` before turning it on.
+- It works only at the address in `SITE_ORIGIN`, so not by IP address. The button is hidden elsewhere.
+
+To turn it on:
+
+1. In the [Google Cloud console](https://console.cloud.google.com/), create a project and set up its consent screen for external users. The site asks only for the email address. While the app is in testing, only the test users you list there can sign in; publish it to lift that.
+2. Create an OAuth client of type **Web application** with this authorized redirect URI:
+
+   ```text
+   https://laptop.your-network.ts.net/api/google/callback
+   ```
+
+3. After deploying, enter its ID and secret on the laptop. They are kept in `/etc/5reep4thy-com-backend.env`, which only root can read:
+
+   ```bash
+   ssh -t user@laptop sudo 5reep4thy-com-google
+   ```
+
+To turn it off, delete that file and restart the service. If the site's address changes, change `SITE_ORIGIN` in `deploy/site.env`, deploy again, and change the redirect URI at Google.
+
 ## Files
 
 Everyone with an account can use one shared folder, at `/files/`: upload, download, rename, move and delete files, and make folders. It works like a desktop file explorer, with dragging, a right-click menu, and the arrow keys, Enter, Space, F2 and Delete. On the laptop it is `/srv/5reep4thy-com-files`, which you can also use directly there. Copy files in rather than moving them: a moved file keeps its old permissions, and the server may not be able to read or delete it.
@@ -63,6 +95,36 @@ Everyone with an account can use one shared folder, at `/files/`: upload, downlo
 - Symbolic links and names starting with a dot are ignored, so nothing outside the folder can be reached. Folders cannot be uploaded or downloaded whole.
 - Downloads are always saved, never opened as pages on this site.
 - Every change is logged with the person's email.
+
+## Photo backup
+
+Admins get a switch on their account page that turns the photo server on and off. The photo server is Immich, set up by the separate `ormas` project. To make an account an admin, on the laptop:
+
+```bash
+sudo 5reep4thy-com-admin make-admin someone@example.com
+```
+
+`remove-admin` undoes it, and `users` shows who is one. Being an admin gives nothing else.
+
+This server only writes `on` or `off` to `/var/lib/5reep4thy-com-backend/photos-switch`. The `ormas.path` unit watches that file and does the rest, so the website needs no right to start or stop anything.
+
+## Releases
+
+Anyone can download published builds, at `/releases/`. Only you can publish, from this computer:
+
+```bash
+./deploy/release.mjs ../Android/GIP --to user@laptop --summary "Limits which apps you can open for a set time." --notes "First release."
+```
+
+This runs the app's tests, builds its release version, signs it and puts it on the laptop. Nothing needs restarting. Without `--to` it publishes to the site on this computer, so you can look first. It needs Node 18.3 or newer, a JDK and the Android SDK.
+
+- The first time, it prints the command that creates your signing key, `~/.android/5reep4thy-release.jks`. **Back up that file and its password.** Phones accept an update only if it is signed with the same key, so without it nobody can update an installed app.
+- A copy installed from Android Studio or `assembleDebug` has a different key, so uninstall it before installing a release.
+- For an update, raise `versionCode` and `versionName` in the app's `app/build.gradle.kts` first. A published version is never replaced.
+- A new app needs only the same command with its own folder and `--summary`. The site then lists it by itself.
+- To withdraw a release, delete its folder on the laptop, for example `/srv/5reep4thy-com-releases/gip/1.0`.
+
+Other kinds of files can be put there by hand. `src/releases.h` shows what each folder holds.
 
 ## Move it to the laptop
 
@@ -104,6 +166,18 @@ Looking after it:
 - Use an Ethernet adapter if you can. Wi-Fi on old MacBooks often needs an extra driver that can break on kernel updates.
 - An old battery that stays plugged in all day can swell. Check it now and then.
 
+### SSH from anywhere
+
+SSH from outside goes over Tailscale's private network, so nothing is opened to the internet and only devices signed in to your Tailscale account can try to connect. The server is already on it. On each computer or phone you want to connect from, install Tailscale from https://tailscale.com/download and sign in with the same account. Then, from any network:
+
+```bash
+ssh user@laptop
+```
+
+Here `laptop` is its Tailscale address, which `tailscale ip -4` on it prints.
+
+The computer also needs an SSH key that the server knows, or the password of your account there. `deploy/push.sh` and `deploy/release.mjs --to` accept this address too. If it stops working after some months, the server's Tailscale key has probably expired: see "Disable key expiry" below.
+
 ### Put it on the internet for free
 
 Both options connect outward from the laptop, so there are no router ports to open and your home IP address is not published. Both use HTTPS, which keeps passwords private on the way.
@@ -128,10 +202,10 @@ sudo tailscale funnel --bg 8080
 
 Funnel is in beta and has bandwidth limits that Tailscale does not publish.
 
-This is the option in use. The site is at **https://5reep4thy.tailb2713e.ts.net**, and Funnel stays on after a reboot. On the laptop:
+This is the option in use. Put the address in `deploy/site.env` (see `deploy/site.example.env`), which Git ignores. Funnel stays on after a reboot. On the laptop:
 
 - `tailscale funnel status` shows whether the site is public.
-- `sudo tailscale funnel reset` takes it off the internet. The home network can still open it.
+- `sudo tailscale funnel --https=443 off` takes it off the internet. The home network can still open it. Do not use `funnel reset`: it also removes the photo server's address.
 - In the Tailscale admin console, under Machines, choose **Disable key expiry** for the laptop. Otherwise it drops off Tailscale, and the site goes offline, when its key expires after about six months.
 
 **Cloudflare Tunnel: for your own domain.** The tunnel costs nothing extra, but you must own the domain and use Cloudflare's nameservers for it. Cloudflare decrypts the traffic on its way through, passwords included. On the laptop:
@@ -160,13 +234,17 @@ sudo cloudflared --config ~/.cloudflared/config.yml service install
 ```bash
 node tests/api_test.mjs
 ```
+```bash
+node tests/google_test.mjs
+```
 
-Starts a separate server on a temporary database. Needs Node 18 or newer and a finished build.
+Each starts a separate server on a temporary database; the second also a stand-in for Google. Needs Node 18 or newer and a finished build.
 
 ## Layout
 
-- `src/` server: `server` (HTTP), `static_files`, `accounts_api`, `files_api` (the shared folder), `api` (what those two share), `accounts` (email and password rules), `store` (SQLite), `crypto`
-- `web/` homepage; `sky.js` draws the scene in WebGL2
+- `src/` server: `server` (HTTP), `static_files`, `accounts_api`, `files_api` (the shared folder), `releases` (published builds), `photos_api` (the photo server's switch), `api` (what those share), `google` (Google sign-in), `accounts` (email and password rules), `store` (SQLite), `crypto`
+- `web/` homepage, with the about and contact sections; `sky.js` draws the scene in WebGL2, `phone.js` runs the sample phone
+- `web/releases/` published builds
 - `web/account/` sign-in and account page
 - `web/files/` the shared folder
 - `deploy/` files for the laptop

@@ -45,13 +45,16 @@ add_executable(${PROJECT_NAME}
   src/static_files.cpp
   src/accounts.cpp
   src/accounts_api.cpp
+  src/google.cpp
   src/files_api.cpp
+  src/releases.cpp
+  src/photos_api.cpp
   src/api.cpp
   src/store.cpp
   src/crypto.cpp
   src/boost_json.cpp)
 target_include_directories(${PROJECT_NAME} SYSTEM PRIVATE ${BOOST_HEADERS} ${BOOST_EXTRA_HEADERS})
-target_link_libraries(${PROJECT_NAME} PRIVATE OpenSSL::Crypto ${SQLITE_TARGET} Threads::Threads)
+target_link_libraries(${PROJECT_NAME} PRIVATE OpenSSL::SSL OpenSSL::Crypto ${SQLITE_TARGET} Threads::Threads)
 # How much of a download is read from disk at a time; the default is 4096.
 target_compile_definitions(${PROJECT_NAME} PRIVATE BOOST_BEAST_FILE_BUFFER_SIZE=65536)
 target_compile_options(${PROJECT_NAME} PRIVATE -Wall -Wextra -fstack-protector-strong)

@@ -15,6 +15,7 @@
 #include <iostream>
 #include <memory>
 #include <optional>
+#include <type_traits>
 #include <vector>
 
 namespace asio = boost::asio;
@@ -30,6 +31,7 @@ constexpr std::size_t kMaxBody = 16 * 1024;
 constexpr int kMaxConnections = 512;
 constexpr std::size_t kRoomCheckEvery = 16 * 1024 * 1024;
 constexpr auto kTimeout = 15s;
+constexpr auto kDownloadTimeout = 120s;  // for each piece; mobile networks and the tunnel can stall for a while
 constexpr auto use_tuple = asio::as_tuple(asio::use_awaitable);
 
 using Stream = beast::tcp_stream;
@@ -95,10 +97,17 @@ asio::awaitable<std::optional<Response>> receive(Stream& stream, beast::flat_buf
 }
 
 template <class Body>
-asio::awaitable<bool> send(Stream& stream, http::response<Body>& res) {
+asio::awaitable<bool> send(Stream& stream, http::response<Body>& res, bool header_only) {
     http::response_serializer<Body> serializer{res};
-    while (!serializer.is_done()) {
+    if (header_only) {
+        serializer.split(true);
         stream.expires_after(kTimeout);
+        auto [error, size] = co_await http::async_write_header(stream, serializer, use_tuple);
+        co_return !error;
+    }
+    constexpr auto timeout = std::is_same_v<Body, http::file_body> ? kDownloadTimeout : kTimeout;
+    while (!serializer.is_done()) {
+        stream.expires_after(timeout);
         auto [error, size] = co_await http::async_write_some(stream, serializer, use_tuple);
         if (error) co_return false;
     }
@@ -157,16 +166,14 @@ asio::awaitable<void> serve(tcp::socket socket, std::shared_ptr<Site> site) {
         }
 
         if (auto* res = std::get_if<Response>(&reply)) {
-            const auto size = res->body().size();
-            if (request.method() == http::verb::head) res->body().clear();
-            if (res->result() != http::status::not_modified) res->content_length(size);
+            if (res->result() != http::status::not_modified) res->content_length(res->body().size());
         }
         const bool again = keep_alive && !body_unread;
         const bool sent = co_await std::visit([&](auto& res) {
             handlers.add_headers(request, res);
             res.version(11);
             res.keep_alive(again);
-            return send(stream, res);
+            return send(stream, res, request.method() == http::verb::head);
         }, reply);
         if (!sent || !again) break;
     }

@@ -3,67 +3,143 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Sreepathy Jayanand</title>
-  <meta name="description" content="Sreepathy Jayanand, software developer building performance-intensive applications.">
+  <title>5reep4thy: Android apps to download</title>
+  <meta name="description" content="Free Android apps with public source code, downloaded straight from the developer. Get GIP, which limits the apps you can open for a set time.">
   <meta name="theme-color" content="#060911">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/home.css">
   <script type="module" src="/home.js"></script>
 </head>
 <body class="home">
   <canvas id="sky" aria-hidden="true"></canvas>
   <div id="satellites" aria-hidden="true"></div>
+  <svg hidden aria-hidden="true">
+    <symbol id="gip" viewBox="0 0 48 48"><circle cx="24" cy="24" r="22" fill="#3559c7"/><path d="M24 12v12l8 5" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="app-videos" viewBox="0 0 24 24"><path d="M9 7l8 5-8 5z"/></symbol>
+    <symbol id="app-chat" viewBox="0 0 24 24"><path d="M5 7h14v9h-8l-4 3v-3H5z"/></symbol>
+    <symbol id="app-games" viewBox="0 0 24 24"><path d="M10 6h4v4h4v4h-4v4h-4v-4H6v-4h4z"/></symbol>
+    <symbol id="app-maps" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M12 4a5.5 5.5 0 0 1 5.5 5.5C17.5 13.5 12 20 12 20S6.5 13.5 6.5 9.5A5.5 5.5 0 0 1 12 4zm0 3.5a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"/></symbol>
+    <symbol id="app-music" viewBox="0 0 24 24"><path d="M10 5l8-1.5v11a2.5 2.5 0 1 1-2-2.45V8l-4 .8v7.7a2.5 2.5 0 1 1-2-2.45z"/></symbol>
+    <symbol id="app-camera" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M9 6h6l1.5 2H20v10H4V8h3.5zm3 3.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z"/></symbol>
+  </svg>
+
+  <header class="site">
+    <a class="brand" href="/"><img src="/favicon.svg" alt="" width="30" height="30">5reep4thy</a>
+    <nav aria-label="Main">
+      <a href="#apps" data-satellite>Apps</a>
+      <a href="#about" data-satellite>About</a>
+      <a href="#contact" data-satellite>Contact</a>
+      <a href="/account/" class="sign-in">Sign in</a>
+    </nav>
+  </header>
 
   <main>
-    <header class="hero">
-      <h1>Sreepathy<br>Jayanand</h1>
-      <p class="lede">Software developer. I build performance-intensive applications, mostly in C++.</p>
-      <nav aria-label="Main">
-        <a href="https://github.com/5reep4thy?tab=repositories" data-satellite="Projects">Projects</a>
-        <a href="https://www.linkedin.com/in/sreepathy-jayanand/" data-satellite="LinkedIn">LinkedIn</a>
-        <a href="#experience" data-satellite="Experience">Experience</a>
-        <a href="/account/" data-satellite="Account">Sign in</a>
-      </nav>
-    </header>
+    <section class="hero">
+      <div>
+        <h1>Android apps, straight from the developer</h1>
+        <p class="lede">Free to download, with source code you can read and no app store in between.</p>
+        <p class="actions">
+          <a class="primary" href="/releases/" data-download="gip">Get GIP for Android</a>
+          <a class="secondary" href="#apps">See what it does</a>
+        </p>
+      </div>
+      <p class="hint">
+        <span>Spin the planet, or press it to launch a satellite.</span>
+        <button id="motion" type="button" class="quiet">Pause motion</button>
+      </p>
+    </section>
 
-    <section id="experience">
-      <h2>Experience</h2>
-      <article>
-        <h3>IBM</h3>
-        <p>Software developer on the TM1 server, an in-memory database for online analytical processing. I build features and fix customer-reported bugs across the server.</p>
+    <section id="apps" class="wrap">
+      <article class="feature" data-app="gip">
+        <div class="pitch">
+          <svg class="logo" aria-hidden="true"><use href="#gip"/></svg>
+          <h2>GIP keeps you off the apps you choose</h2>
+          <p>Pick your apps, set a time and press Start. Until the time is up, GIP covers anything you shut out with its own screen.</p>
+          <ul>
+            <li>Allow only the apps you choose, or block just a few</li>
+            <li>Calls, alarms and emergency functions always work</li>
+            <li>Nothing leaves your phone</li>
+          </ul>
+          <p class="actions">
+            <a class="primary" href="/releases/#gip" data-download="gip">Get GIP for Android</a>
+            <a class="secondary" href="https://github.com/5reep4thy/GIP">Source code</a>
+          </p>
+          <p class="facts">Android 9 or later</p>
+        </div>
+
+        <div class="demo">
+          <div class="phone" id="phone">
+            <div class="screen" id="phone-home">
+              <p class="clock" aria-hidden="true">09:41</p>
+              <div class="grid" role="group" aria-label="Sample phone apps">
+                <button type="button" data-blocked><svg><use href="#app-videos"/></svg>Videos</button>
+                <button type="button" data-blocked><svg><use href="#app-chat"/></svg>Chat</button>
+                <button type="button" data-blocked><svg><use href="#app-games"/></svg>Games</button>
+                <button type="button"><svg><use href="#app-maps"/></svg>Maps</button>
+                <button type="button"><svg><use href="#app-music"/></svg>Music</button>
+                <button type="button"><svg><use href="#app-camera"/></svg>Camera</button>
+              </div>
+              <p class="toast" id="phone-toast" role="status"></p>
+            </div>
+            <div class="screen cover" id="phone-cover" hidden>
+              <p id="phone-title" role="status"></p>
+              <p class="time" id="phone-time">25:00</p>
+              <button type="button" id="phone-close">Close</button>
+              <button type="button" id="phone-keep" hidden>Keep focusing</button>
+              <button type="button" id="phone-end">End early</button>
+            </div>
+          </div>
+          <p class="caption">Try it. This sample session blocks Videos, Chat and Games.</p>
+        </div>
       </article>
-      <article>
-        <h3>AMD</h3>
-        <p>Three years developing software for AMD’s AI platforms.</p>
-      </article>
+
+      <!-- home.js adds a card here for every other app that has a release. -->
+      <div id="more" class="cards"></div>
     </section>
 
-    <section id="interests">
-      <h2>Interests</h2>
-      <ul>
-        <li>High performance computing</li>
-        <li>Compilers</li>
-        <li>Graphics</li>
-        <li>Data structures and algorithms</li>
-      </ul>
+    <section id="install" class="wrap">
+      <h2>Install in a minute</h2>
+      <ol class="steps">
+        <li><h3>Download the app</h3><p>Open this page on your phone and tap the download button.</p></li>
+        <li><h3>Allow the install</h3><p>Open the file. Android asks once whether your browser may install apps.</p></li>
+        <li><h3>Turn on its permissions</h3><p>The app shows you which ones it needs and why when you first open it.</p></li>
+      </ol>
+      <p class="after">Every version stays available on the <a href="/releases/">releases page</a>, with a checksum so you can confirm the file is the original.</p>
     </section>
 
-    <section id="skills">
-      <h2>Skills</h2>
-      <dl>
-        <dt>Languages</dt>
-        <dd>C++, C, Python, Rust, ARM assembly</dd>
-        <dt>Tools</dt>
-        <dd>Git, Docker, Kubernetes, Azure and GitHub DevOps</dd>
-      </dl>
-    </section>
-
-    <section id="education">
-      <h2>Education</h2>
-      <p>B.Tech and M.Tech in Computer Engineering, Indian Institute of Information Technology Kancheepuram. All India rank 270 in GATE CSE.</p>
+    <section id="about" class="wrap">
+      <div class="person">
+        <div>
+          <h2>About the developer</h2>
+          <p class="lede">I’m Sreepathy Jayanand, a software developer. I build performance-intensive software, mostly in C++, and make these apps on the side.</p>
+          <p>At IBM I work on the TM1 server, an in-memory database for online analytical processing. Before that I spent three years on software for AMD’s AI platforms.</p>
+          <dl>
+            <dt>Interests</dt><dd>High performance computing, compilers, graphics, data structures and algorithms</dd>
+            <dt>Works with</dt><dd>C++, C, Python, Rust, ARM assembly, Docker, Kubernetes</dd>
+            <dt>Education</dt><dd>B.Tech and M.Tech in Computer Engineering, Indian Institute of Information Technology Kancheepuram</dd>
+          </dl>
+        </div>
+        <div id="contact">
+          <h2>Contact</h2>
+          <p>Found a bug, want a feature or have a project in mind? Get in touch.</p>
+          <ul class="channels">
+            <li><a href="https://www.linkedin.com/in/sreepathy-jayanand/"><strong>Send a message</strong><span>On LinkedIn</span></a></li>
+            <li><a href="https://github.com/5reep4thy/GIP/issues"><strong>Report a problem with GIP</strong><span>On GitHub</span></a></li>
+            <li><a href="https://github.com/5reep4thy"><strong>See all my code</strong><span>On GitHub</span></a></li>
+          </ul>
+        </div>
+      </div>
     </section>
   </main>
 
-  <button id="motion" type="button" class="quiet">Pause motion</button>
+  <footer class="site">
+    <p>Made by Sreepathy Jayanand</p>
+    <nav aria-label="Footer">
+      <a href="/releases/">Releases</a>
+      <a href="https://github.com/5reep4thy/5reep4thy.com">This site’s code</a>
+      <a href="/account/" class="sign-in">Sign in</a>
+    </nav>
+  </footer>
 </body>
 </html>

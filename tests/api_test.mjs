@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -74,6 +75,38 @@ test("files outside web/ are unreachable", async () => {
   for (const path of ["/../CMakeLists.txt", "/..%2fCMakeLists.txt", "/account/../../data/accounts.db"])
     assert.match(await get(path), /^HTTP\/1.1 404/, path);
 });
+test("releases are public, newest first, and only the published file is served", async () => {
+  const folder = join(data, "releases");
+  assert.deepEqual(await (await fetch(SITE + "/api/releases")).json(), { apps: [] });
+  const publish = (version, code, file = `demo-${version}.apk`) => {
+    mkdirSync(join(folder, "demo", version), { recursive: true });
+    writeFileSync(join(folder, "demo", version, file), "build " + version);
+    writeFileSync(join(folder, "demo", version, "release.json"), JSON.stringify({ code, file }));
+  };
+  publish("1.9", 9);
+  publish("1.10", 10);
+  publish(".new-abc", 11);
+  publish("broken", 12);
+  writeFileSync(join(folder, "demo/broken/release.json"), JSON.stringify({ code: 12, file: "../../../accounts.db" }));
+  writeFileSync(join(folder, "demo/app.json"), JSON.stringify({ name: "Demo" }));
+  symlinkSync(data, join(folder, "link"));
+
+  const { apps } = await (await fetch(SITE + "/api/releases")).json();
+  assert.deepEqual(apps.map((app) => [app.id, app.name]), [["demo", "Demo"]]);
+  assert.deepEqual(apps[0].releases.map((r) => [r.version, r.size]), [["1.10", 10], ["1.9", 9]]);
+
+  const url = SITE + "/downloads/demo/1.10/demo-1.10.apk";
+  const res = await fetch(url);
+  assert.equal(await res.text(), "build 1.10");
+  assert.equal(res.headers.get("content-type"), "application/vnd.android.package-archive");
+  assert.equal(res.headers.get("content-disposition"), 'attachment; filename="demo-1.10.apk"');
+  assert.match(await raw("HEAD /downloads/demo/1.10/demo-1.10.apk HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"),
+    /^HTTP\/1.1 200[^]*Content-Length: 10\r\n[^]*\r\n\r\n$/);
+  assert.equal((await fetch(url, { method: "POST", body: "x" })).status, 405);
+  for (const path of ["", "demo", "demo/1.10", "demo/1.10/", "demo/1.10/release.json", "demo/.new-abc/demo-.new-abc.apk",
+    "demo/broken/../../../accounts.db", "../accounts.db", "%2e%2e/accounts.db", "link/releases/demo", "demo/2.0/demo-2.0.apk"])
+    assert.match(await get("/downloads/" + path), /^HTTP\/1.1 404/, path);
+});
 test("malformed and oversized requests are refused without harm", async () => {
   await raw("not http\r\n\r\n");
   assert.match(await raw("POST /api/login HTTP/1.1\r\nHost: localhost\r\nContent-Length: 99999999\r\n\r\n"), /^HTTP\/1.1 413/);
@@ -109,9 +142,9 @@ test("wrong password and unknown email look the same", async () => {
 test("cookie is Secure behind an HTTPS hostname, and works by IP address", async () => {
   const body = JSON.stringify({ email, password });
   const login = (host) => raw(`POST /api/login HTTP/1.1\r\nHost: ${host}\r\nX-Site: 1\r\nConnection: close\r\nContent-Length: ${body.length}\r\n\r\n${body}`);
-  for (const host of ["laptop.example.ts.net", "192.168.1.11.example.com"])
+  for (const host of ["laptop.example.ts.net", "192.168.1.50.example.com"])
     assert.match(await login(host), /^HTTP\/1.1 200[^]*Set-Cookie: .*; Secure/, host);
-  for (const host of ["192.168.1.11:8080", "[fe80::1]:8080", "localhost"]) {
+  for (const host of ["192.168.1.50:8080", "[fe80::1]:8080", "localhost"]) {
     const reply = await login(host);
     assert.match(reply, /^HTTP\/1.1 200[^]*Set-Cookie: /, host);
     assert.doesNotMatch(reply, /Secure/, host);
@@ -295,7 +328,7 @@ test("sign out and delete account", async () => {
   await logged("account deleted: new@example.com");
 });
 test("command line: list, reset a password, delete", async () => {
-  assert.match(admin(["users"]).stdout, /^\d{4}-\d\d-\d\d  pat@example.com\n$/);
+  assert.match(admin(["users"]).stdout, /^\d{4}-\d\d-\d\d  pat@example\.com  \(Google sign-in: no\)\n$/);
   assert.equal(admin(["set-password", email], `${password}\nother\n`).status, 1);
   assert.equal(admin(["set-password", "nobody@example.com"]).status, 1);
   const reset = admin(["set-password", email], `${password}\n${password}\n`);
@@ -322,6 +355,48 @@ test("the owner can add people while sign-up is closed", async () => {
   assert.equal((await browser().call("login", { email: "friend@example.com", password })).status, 200, "must not be overwritten");
   assert.equal(admin(["add-user", "nonsense"], `${password}\n${password}\n`).status, 1);
   assert.equal(admin(["add-user", "short@example.com"], "short\nshort\n").status, 1);
+});
+test("photos: only an admin can use the switch, and it shows whether the server answers", async () => {
+  const file = join(data, "photos-switch"), c = browser();
+  assert.equal((await a.call("photos")).status, 404, "no photo server is set up");
+  await stop();
+  await start({ SITE_PHOTOS_SWITCH: file, SITE_PHOTOS_PORT: "18283", SITE_PHOTOS_URL: "https://photos.example.com" });
+  assert.equal((await c.call("photos")).status, 401);
+  assert.equal((await c.call("photos", { on: true })).status, 401);
+  assert.equal((await a.call("photos")).status, 403);
+  assert.equal((await a.call("photos", { on: true })).status, 403);
+  assert.ok(!readdirSync(data).includes("photos-switch"));
+
+  assert.equal(admin(["make-admin", "nobody@example.com"]).status, 1);
+  assert.equal(admin(["make-admin", email]).status, 0);
+  assert.match(admin(["users"]).stdout, /pat@example\.com .*\)  admin\n/);
+  assert.equal((await c.call("login", { email: "friend@example.com", password })).status, 200);
+  assert.equal((await c.call("photos", { on: true })).status, 403, "one admin does not make others admins");
+
+  const state = async (body) => { const { status, on, running, url } = await a.call("photos", body); return [status, on, running, url]; };
+  const url = "https://photos.example.com";
+  assert.deepEqual(await state(), [200, false, false, url]);
+  assert.deepEqual(await state({ on: true }), [200, true, false, url]);
+  assert.equal(readFileSync(file, "utf8"), "on\n");
+  let code = 502;
+  const immich = createServer((req, res) => { res.statusCode = req.url === "/api/server/ping" ? code : 404; res.end("{}"); });
+  await new Promise((resolve) => immich.listen(18283, "127.0.0.1", resolve));
+  assert.deepEqual(await state(), [200, true, false, url], "still starting");
+  code = 200;
+  assert.deepEqual(await state(), [200, true, true, url]);
+  assert.deepEqual(await state({ on: false }), [200, false, true, url]);
+  assert.equal(readFileSync(file, "utf8"), "off\n");
+  await new Promise((resolve) => { immich.close(resolve); immich.closeAllConnections(); });
+  assert.deepEqual(await state(), [200, false, false, url]);
+  await logged(`photo server switched off by ${email}`);
+
+  for (const body of [{}, { on: "true" }, { on: 1 }, []]) assert.equal((await a.call("photos", body)).status, 400);
+  assert.equal((await a.call("photos", { on: true }, {})).status, 403, "no X-Site header");
+  assert.equal(readFileSync(file, "utf8"), "off\n");
+  assert.equal(admin(["remove-admin", email]).status, 0);
+  assert.equal((await a.call("photos", { on: true })).status, 403);
+  await stop();
+  await start();
 });
 test("guessing is limited per email, also in parallel, without blocking others", async () => {
   const target = "target@example.com";

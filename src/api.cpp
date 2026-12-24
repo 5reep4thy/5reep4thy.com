@@ -1,5 +1,6 @@
 #include "api.h"
 
+#include <charconv>
 #include <iostream>
 
 namespace api {
@@ -16,6 +17,56 @@ Response reply(http::status status, const boost::json::value& body) {
 
 Response error(http::status status, std::string_view message) {
     return reply(status, {{"error", message}});
+}
+
+Response redirect(const std::string& address) {
+    Response res{http::status::found, 11};
+    res.set(http::field::location, address);
+    res.set(http::field::cache_control, "no-store");
+    return res;
+}
+
+std::string cookie(const RequestHeader& req, std::string_view name) {
+    std::string_view cookies = req[http::field::cookie];
+    while (!cookies.empty()) {
+        const auto end = cookies.find(';');
+        auto pair = cookies.substr(0, end);
+        cookies = end == std::string_view::npos ? std::string_view{} : cookies.substr(end + 1);
+        while (pair.starts_with(' ')) pair.remove_prefix(1);
+        if (pair.size() > name.size() && pair.starts_with(name) && pair[name.size()] == '=')
+            return std::string(pair.substr(name.size() + 1));
+    }
+    return {};
+}
+
+std::optional<std::string> percent_decode(std::string_view text) {
+    std::string out;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        if (text[i] != '%') {
+            out.push_back(text[i]);
+            continue;
+        }
+        unsigned value = 0;
+        if (i + 2 >= text.size()) return std::nullopt;
+        const auto [end, failed] = std::from_chars(&text[i + 1], &text[i + 1] + 2, value, 16);
+        if (failed != std::errc{} || end != &text[i + 1] + 2) return std::nullopt;
+        out.push_back(static_cast<char>(value));
+        i += 2;
+    }
+    return out;
+}
+
+std::string percent_encode(std::string_view text) {
+    static constexpr char digits[] = "0123456789ABCDEF";
+    std::string out;
+    for (const unsigned char c : text) {
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_') {
+            out.push_back(static_cast<char>(c));
+        } else {
+            out += {'%', digits[c >> 4], digits[c & 15]};
+        }
+    }
+    return out;
 }
 
 void log(const std::string& line) {

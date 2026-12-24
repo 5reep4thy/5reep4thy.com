@@ -52,6 +52,41 @@ std::string sha256_hex(std::string_view data) {
     return to_hex(digest, size);
 }
 
+std::string sha256_base64url(std::string_view data) {
+    unsigned char digest[32];
+    unsigned int size = 0;
+    if (EVP_Digest(data.data(), data.size(), digest, &size, EVP_sha256(), nullptr) != 1)
+        throw std::runtime_error("SHA-256 failed");
+    unsigned char text[45];
+    const int length = EVP_EncodeBlock(text, digest, sizeof digest);
+    std::string out(reinterpret_cast<const char*>(text), static_cast<std::size_t>(length));
+    while (out.ends_with('=')) out.pop_back();
+    for (char& c : out) c = c == '+' ? '-' : c == '/' ? '_' : c;
+    return out;
+}
+
+std::string base64url_decode(std::string_view text) {
+    std::string out;
+    unsigned bits = 0;
+    int count = 0;
+    for (const char c : text) {
+        unsigned value;
+        if (c >= 'A' && c <= 'Z') value = c - 'A';
+        else if (c >= 'a' && c <= 'z') value = c - 'a' + 26;
+        else if (c >= '0' && c <= '9') value = c - '0' + 52;
+        else if (c == '-') value = 62;
+        else if (c == '_') value = 63;
+        else return {};
+        bits = bits << 6 | value;
+        count += 6;
+        if (count >= 8) {
+            count -= 8;
+            out.push_back(static_cast<char>(bits >> count & 0xff));
+        }
+    }
+    return out;
+}
+
 std::string hash_password(std::string_view password) {
     const auto salt = random_hex(16);
     return std::string(kPrefix) + salt + '$' + scrypt_hex(password, salt);

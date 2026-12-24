@@ -3,6 +3,8 @@
 #include "api.h"
 #include "crypto.h"
 #include "files_api.h"
+#include "photos_api.h"
+#include "releases.h"
 #include "server.h"
 #include "static_files.h"
 #include "store.h"
@@ -62,12 +64,26 @@ int serve(Store& store, const fs::path& data) {
         throw std::runtime_error("SITE_SIGNUP must be open or closed");
 
     const StaticFiles pages(env("SITE_WEB", "web"));
-    AccountsApi accounts(store, signup == "open");
+    std::optional<GoogleSignIn::Settings> google;
+    const auto google_id = env("SITE_GOOGLE_ID", ""), google_secret = env("SITE_GOOGLE_SECRET", "");
+    if (google_id.empty() != google_secret.empty())
+        throw std::runtime_error("set both SITE_GOOGLE_ID and SITE_GOOGLE_SECRET, or neither");
+    if (!google_id.empty()) {
+        google = {google_id, google_secret, env("SITE_ORIGIN", ("http://localhost:" + std::to_string(port)).c_str())};
+        if (std::getenv("SITE_GOOGLE_TEST_PORT")) google->test_port = env_port("SITE_GOOGLE_TEST_PORT", "");
+    }
+    AccountsApi accounts(store, signup == "open", std::move(google));
     FilesApi files(accounts, env("SITE_FILES", (data / "files").c_str()));
+    std::optional<PhotosApi::Settings> photo_server;
+    if (const auto file = env("SITE_PHOTOS_SWITCH", ""); !file.empty())
+        photo_server = {file, env("SITE_PHOTOS_URL", "http://localhost:2283"), env_port("SITE_PHOTOS_PORT", "2283")};
+    PhotosApi photos(accounts, store, std::move(photo_server));
+    const Releases releases(env("SITE_RELEASES", (data / "releases").c_str()));
 
-    const int threads = static_cast<int>(std::max(4u, std::thread::hardware_concurrency()));
+    const int threads = static_cast<int>(std::max(6u, std::thread::hardware_concurrency()));
     boost::asio::io_context io(threads);
     constexpr std::string_view files_prefix = "/api/files/";
+    constexpr std::string_view downloads_prefix = "/downloads/";
     const auto path_of = [](const RequestHeader& req) {
         const std::string_view target = req.target();
         return target.substr(0, target.find('?'));
@@ -77,6 +93,9 @@ int serve(Store& store, const fs::path& data) {
     handlers.handle = [&](const Request& req) -> Reply {
         const auto path = path_of(req);
         if (path.starts_with(files_prefix)) return files.handle(req, path.substr(files_prefix.size()));
+        if (path == "/api/photos") return photos.handle(req);
+        if (path == "/api/releases") return releases.list(req);
+        if (path.starts_with(downloads_prefix)) return releases.download(req, path.substr(downloads_prefix.size()));
         if (path.starts_with("/api/")) return accounts.handle(req, path.substr(5));
         return pages.handle(req, path);
     };
@@ -124,7 +143,8 @@ User find_user(Store& store, const std::string& text) {
 int list_users(Store& store) {
     for (const auto& user : store.users()) {
         const std::time_t created = user.created_at;
-        std::cout << std::put_time(std::localtime(&created), "%Y-%m-%d") << "  " << user.email << '\n';
+        std::cout << std::put_time(std::localtime(&created), "%Y-%m-%d") << "  " << user.email
+                  << "  (Google sign-in: " << user.google << ")" << (user.admin ? "  admin" : "") << "\n";
     }
     return 0;
 }
@@ -141,7 +161,7 @@ std::string prompt_new_password(const std::string& email) {
 int add_user(Store& store, const std::string& text) {
     const auto email = accounts::normalize_email(text);
     if (!email) throw std::runtime_error("not a valid email address: " + text);
-    if (store.user_by_email(*email) || !store.create_user(*email, prompt_new_password(*email)))
+    if (store.user_by_email(*email) || !store.create_user(*email, prompt_new_password(*email), true))
         throw std::runtime_error(*email + " already has an account");
     std::cout << "Added " << *email << ". They can change the password after signing in.\n";
     return 0;
@@ -155,13 +175,22 @@ int set_password(Store& store, const std::string& email) {
     return 0;
 }
 
+int set_admin(Store& store, const std::string& email, bool admin) {
+    const auto user = find_user(store, email);
+    store.set_admin(user.id, admin);
+    std::cout << user.email << (admin ? " is now an admin.\n" : " is no longer an admin.\n");
+    return 0;
+}
+
 constexpr auto kUsage =
     "Usage: 5reep4thy-com-backend [COMMAND]\n"
     "  (no command)          run the server\n"
-    "  users                 list accounts\n"
+    "  users                 list accounts, and whether each can sign in with Google\n"
     "  add-user EMAIL        create an account\n"
     "  set-password EMAIL    reset a forgotten password\n"
-    "  delete-user EMAIL     delete an account\n";
+    "  delete-user EMAIL     delete an account\n"
+    "  make-admin EMAIL      let an account switch the photo server on and off\n"
+    "  remove-admin EMAIL    undo that\n";
 
 }  // namespace
 
@@ -169,7 +198,8 @@ int main(int argc, char** argv) try {
     umask(077);  // the database must be readable by this user only
     const std::vector<std::string> args(argv + 1, argv + argc);
     const bool known = args.empty() || (args.size() == 1 && args[0] == "users") ||
-                       (args.size() == 2 && (args[0] == "add-user" || args[0] == "set-password" || args[0] == "delete-user"));
+                       (args.size() == 2 && (args[0] == "add-user" || args[0] == "set-password" || args[0] == "delete-user" ||
+                                             args[0] == "make-admin" || args[0] == "remove-admin"));
     if (!known) {
         std::cerr << kUsage;
         return 2;
@@ -183,6 +213,8 @@ int main(int argc, char** argv) try {
     if (args[0] == "users") return list_users(store);
     if (args[0] == "add-user") return add_user(store, args[1]);
     if (args[0] == "set-password") return set_password(store, args[1]);
+    if (args[0] == "make-admin" || args[0] == "remove-admin")
+        return set_admin(store, args[1], args[0] == "make-admin");
     const auto user = find_user(store, args[1]);
     store.delete_user(user.id);
     std::cout << "Deleted " << user.email << ".\n";

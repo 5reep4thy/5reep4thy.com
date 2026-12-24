@@ -15,42 +15,14 @@ namespace fs = std::filesystem;
 namespace http = boost::beast::http;
 namespace json = boost::json;
 using api::error;
+using api::percent_decode;
+using api::percent_encode;
 using api::reply;
 
 namespace {
 
 constexpr std::uintmax_t kKeepFree = 2ull << 30;  // the rest of the machine needs some disk too
 constexpr std::string_view kPartial = ".uploading-";
-
-std::optional<std::string> percent_decode(std::string_view text) {
-    std::string out;
-    for (std::size_t i = 0; i < text.size(); ++i) {
-        if (text[i] != '%') {
-            out.push_back(text[i]);
-            continue;
-        }
-        unsigned value = 0;
-        if (i + 2 >= text.size()) return std::nullopt;
-        const auto [end, failed] = std::from_chars(&text[i + 1], &text[i + 1] + 2, value, 16);
-        if (failed != std::errc{} || end != &text[i + 1] + 2) return std::nullopt;
-        out.push_back(static_cast<char>(value));
-        i += 2;
-    }
-    return out;
-}
-
-std::string percent_encode(std::string_view text) {
-    static constexpr char digits[] = "0123456789ABCDEF";
-    std::string out;
-    for (const unsigned char c : text) {
-        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_') {
-            out.push_back(static_cast<char>(c));
-        } else {
-            out += {'%', digits[c >> 4], digits[c & 15]};
-        }
-    }
-    return out;
-}
 
 // Also rules out "." and "..".
 bool allowed_name(const std::string& name) {

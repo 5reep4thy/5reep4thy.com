@@ -58,19 +58,6 @@ std::string new_password_field(const json::object& body, std::string_view name, 
     return password;
 }
 
-std::string session_cookie(const RequestHeader& req) {
-    std::string_view cookies = req[http::field::cookie];
-    while (!cookies.empty()) {
-        const auto end = cookies.find(';');
-        auto pair = cookies.substr(0, end);
-        cookies = end == std::string_view::npos ? std::string_view{} : cookies.substr(end + 1);
-        while (pair.starts_with(' ')) pair.remove_prefix(1);
-        if (pair.size() > kCookie.size() && pair.starts_with(kCookie) && pair[kCookie.size()] == '=')
-            return std::string(pair.substr(kCookie.size() + 1));
-    }
-    return {};
-}
-
 std::string cookie_header(const RequestHeader& req, const std::string& token) {
     std::string cookie = std::string(kCookie) + "=" + token + "; Path=/api; HttpOnly; SameSite=Lax";
     cookie += token.empty() ? "; Max-Age=0" : "; Max-Age=2592000";
@@ -128,12 +115,18 @@ long GuessLimiter::pause(const std::string& email) {
     return std::max<long>(0, static_cast<long>(left.count()));
 }
 
-AccountsApi::AccountsApi(Store& store, bool signup_open)
-    : store_(store), signup_open_(signup_open), decoy_hash_(crypto::hash_password(crypto::random_hex(16))) {}
+AccountsApi::AccountsApi(Store& store, bool signup_open, std::optional<GoogleSignIn::Settings> google)
+    : store_(store), signup_open_(signup_open), decoy_hash_(crypto::hash_password(crypto::random_hex(16))) {
+    if (google) google_.emplace(std::move(*google));
+}
 
 Response AccountsApi::handle(const Request& req, std::string_view path) {
     try {
         if (req.method() == http::verb::get && path == "session") return session(req);
+        if (req.method() == http::verb::get && google_ && google_->available(req)) {
+            if (path == "google") return google_->start(req);
+            if (path == "google/callback") return finish_google(req);
+        }
         if (req.method() != http::verb::post) return error(http::status::not_found, "No such endpoint.");
 
         // Other sites cannot send a custom header here without a CORS preflight, which is
@@ -159,7 +152,8 @@ Response AccountsApi::session(const Request& req) {
     if (const auto user = signed_in_user(req))
         return reply(http::status::ok,
                      {{"signedIn", true}, {"email", user->email}, {"createdAt", user->created_at}});
-    return reply(http::status::ok, {{"signedIn", false}, {"signupOpen", signup_open_}});
+    return reply(http::status::ok, {{"signedIn", false}, {"signupOpen", signup_open_},
+                                    {"google", google_ && google_->available(req)}});
 }
 
 Response AccountsApi::signup(const Request& req) {
@@ -185,7 +179,7 @@ Response AccountsApi::signup(const Request& req) {
             return error(http::status::too_many_requests, "Too many new accounts right now. Try again later.");
     }
     if (store_.user_by_email(email)) return taken();
-    if (!store_.create_user(email, crypto::hash_password(password))) return taken();
+    if (!store_.create_user(email, crypto::hash_password(password), false)) return taken();
     const auto user = store_.user_by_email(email);
     if (!user) return busy();
     log("account created: " + email);
@@ -203,8 +197,24 @@ Response AccountsApi::login(const Request& req) {
     });
 }
 
+Response AccountsApi::finish_google(const Request& req) {
+    auto [identity, problem] = google_->finish(req);
+    const auto user = identity ? store_.user_by_google(identity->id, identity->email) : std::nullopt;
+    if (identity && !user) {
+        problem = "not-added";
+        log("Google sign-in refused: " + identity->email + " (not added, or tied to another Google account)");
+    }
+    auto res = api::redirect(user ? "/account/" : "/account/?google=" + problem);
+    if (user) {
+        res = start_session(req, *user, std::move(res));
+        if (res.result() == http::status::found) log("signed in with Google: " + user->email);
+    }
+    res.insert(http::field::set_cookie, google_->forget_cookie(req));
+    return res;
+}
+
 Response AccountsApi::logout(const Request& req) {
-    store_.delete_session(crypto::sha256_hex(session_cookie(req)));
+    store_.delete_session(crypto::sha256_hex(api::cookie(req, kCookie)));
     auto res = reply(http::status::ok, {{"ok", true}});
     res.set(http::field::set_cookie, cookie_header(req, ""));
     return res;
@@ -246,7 +256,7 @@ Response AccountsApi::delete_account(const Request& req, const User& user) {
 }
 
 std::optional<User> AccountsApi::signed_in_user(const RequestHeader& req) {
-    const auto token = session_cookie(req);
+    const auto token = api::cookie(req, kCookie);
     return token.empty() ? std::nullopt : store_.user_by_session(crypto::sha256_hex(token));
 }
 

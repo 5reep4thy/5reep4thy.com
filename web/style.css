@@ -8,13 +8,14 @@
   --alarm: #ff8f80;
   --display: Futura, "Jost", "Century Gothic", "URW Gothic", "Avenir Next", sans-serif;
   --body: "Avenir Next", Avenir, "Segoe UI", "Noto Sans", system-ui, sans-serif;
+  --edge: clamp(1rem, 5vw, 5rem);
   color-scheme: dark;
 }
 
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
 
-html { background: var(--space); scroll-behavior: smooth; }
+html { background: var(--space); scroll-behavior: smooth; scroll-padding-top: 5rem; }
 body {
   margin: 0;
   color: var(--starlight);
@@ -25,7 +26,7 @@ body {
 #sky { position: fixed; inset: 0; width: 100%; height: 100%; z-index: -1; display: block; }
 
 h1, h2, h3 { font-family: var(--display); font-weight: 500; text-wrap: balance; }
-h1 { font-size: clamp(2.9rem, 7.2vw, 6.25rem); line-height: 0.98; letter-spacing: -0.02em; margin: 0; }
+h1 { font-size: clamp(2.4rem, 5vw, 3.5rem); line-height: 1.05; letter-spacing: -0.02em; margin: 0; }
 h2 { font-size: 1.9rem; line-height: 1.15; margin: 0 0 1.5rem; }
 h3 { font-size: 1.2rem; margin: 0 0 0.25rem; }
 p { margin: 0; }
@@ -34,65 +35,76 @@ a { color: var(--sunlit); text-underline-offset: 0.25em; text-decoration-thickne
 a:hover { text-decoration-thickness: 2px; }
 :focus-visible { outline: 2px solid var(--sunlit); outline-offset: 3px; border-radius: 2px; }
 
-.hero {
-  min-height: 100vh;
-  min-height: 100svh;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 1.5rem;
-}
-main { padding: 0 clamp(1.25rem, 6vw, 6rem); }
+main { padding: 0; }
+.lost { padding: 18vh var(--edge); display: grid; gap: 1.5rem; }
 .lede { max-width: 26rem; font-size: 1.2rem; line-height: 1.5; }
 nav { display: flex; flex-wrap: wrap; gap: 0.5rem 1.75rem; }
 nav a { padding: 0.4rem 0; }
 
-.home section { max-width: 34rem; padding: 4.5rem 0; }
-.home article + article { margin-top: 1.75rem; }
-.home section:last-child { padding-bottom: 8rem; }
-.home section ul { list-style: none; margin: 0; padding: 0; font-size: 1.2rem; }
-.home dl { margin: 0; display: grid; grid-template-columns: 7rem 1fr; gap: 0.75rem 1rem; }
-.home dt { color: var(--dim); }
-.home dd { margin: 0; }
-
-/* Labels that follow the satellites. The same links are in the nav above. */
-#satellites { position: fixed; inset: 0; overflow: hidden; pointer-events: none; z-index: 1; }
-#satellites a {
-  position: absolute;
-  left: -28px;
-  top: -28px;
-  height: 56px;
-  padding: 0 0.5rem 0 62px;
-  display: flex;
-  align-items: center;
-  font-size: 0.9375rem;
-  color: var(--starlight);
-  text-decoration: none;
-  text-shadow: 0 0 6px var(--space), 0 0 2px var(--space);
-  pointer-events: auto;
-  will-change: transform, opacity;
-}
-#satellites a::before {
-  content: "";
-  position: absolute;
-  left: 0;
+/* The header and footer of every page. */
+header.site, .bar {
+  position: sticky;
   top: 0;
-  width: 56px;
-  height: 56px;
-  border: 1px solid var(--sunlit);
-  border-radius: 50%;
-  opacity: 0;
-  transform: scale(1.35);
-  transition: opacity 0.18s, transform 0.18s;
+  z-index: 4;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem 1.5rem;
+  min-height: 4.5rem;
+  padding: 0.5rem var(--edge);
+  background: rgb(6 9 17 / 0.82);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
 }
-/* Mirrored about the satellite, which stays at the label's origin. */
-#satellites a.flip { left: auto; right: calc(100% - 28px); padding: 0 62px 0 0.5rem; }
-#satellites a.flip::before { left: auto; right: 0; }
-#satellites a:hover { color: var(--sunlit); }
-#satellites a:hover::before { opacity: 1; transform: none; }
+header.site nav, footer.site nav, .bar nav { gap: 0.25rem clamp(0.9rem, 2.4vw, 2rem); }
+header.site nav a, footer.site a, .bar a { color: var(--starlight); text-decoration: none; }
+header.site nav a:hover, footer.site a:hover, .bar a:hover { color: var(--sunlit); }
+.brand { display: inline-flex; align-items: center; gap: 0.6rem; font: 500 1.25rem/1 var(--display); }
+a.brand { color: var(--starlight); text-decoration: none; }
+footer.site {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem 2rem;
+  margin-top: 30vh;
+  padding: 1.25rem var(--edge);
+  background: rgb(6 9 17 / 0.6);
+}
+
+/* Pages of text, such as the releases. */
+.page main { max-width: 48rem; margin: 0 auto; padding: 7vh 1.25rem 0; }
+.page .lede { max-width: none; margin: 1rem 0; }
+.page section { margin-top: 2rem; padding: clamp(1.25rem, 4vw, 2.25rem); background: var(--panel); border: 1px solid var(--line); border-radius: 20px; }
+.page ul { list-style: none; margin: 0; padding: 0; }
+.page #apps h2 { margin-bottom: 0.5rem; }
+.get { margin: 1.25rem 0 0.75rem; }
+.facts { color: var(--dim); font-size: 0.9375rem; }
+.notes { margin-top: 0.5rem; white-space: pre-line; }
+details { margin: 0.75rem 0; }
+summary { cursor: pointer; color: var(--dim); }
+summary:hover { color: var(--starlight); }
+details li { margin-top: 1rem; }
+details code { overflow-wrap: anywhere; font-size: 0.875rem; }
 
 button, input, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
+.primary {
+  display: inline-block;
+  justify-self: start;
+  padding: 0.7rem 1.25rem;
+  color: #1d1204;
+  background: var(--sunlit);
+  border: 0;
+  border-radius: 6px;
+  font-weight: 600;
+  text-decoration: none;
+}
+.primary:hover { background: #ffcb8f; }
+.secondary { display: inline-block; padding: calc(0.7rem - 1px) 1.25rem; color: var(--starlight); border: 1px solid #7d8cab; border-radius: 6px; font-weight: 600; text-decoration: none; }
+.secondary:hover { background: rgb(255 255 255 / 0.12); }
 .quiet {
   background: none;
   border: 0;
@@ -103,12 +115,11 @@ button { cursor: pointer; }
   text-underline-offset: 0.25em;
 }
 .quiet:hover { color: var(--starlight); }
-#motion { position: fixed; right: clamp(1.25rem, 3vw, 2.5rem); bottom: 1rem; font-size: 0.875rem; z-index: 2; }
 
-@media (max-width: 700px), (max-aspect-ratio: 11/10) {
-  .home .hero { justify-content: flex-start; padding-top: 13vh; }
-}
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
   *, *::before { transition: none !important; }
+}
+@media (max-width: 430px) {
+  header.site .brand { font-size: 0; gap: 0; }
 }

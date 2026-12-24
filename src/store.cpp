@@ -50,7 +50,7 @@ private:
 constexpr std::int64_t kSessionIdle = 14 * 24 * 3600;
 constexpr std::int64_t kSessionMax = 30 * 24 * 3600;
 
-User read_user(const Statement& q) { return {q.integer(0), q.text(1), q.text(2), q.integer(3)}; }
+User read_user(const Statement& q) { return {q.integer(0), q.text(1), q.text(2), q.integer(3), {}, false}; }
 
 }  // namespace
 
@@ -71,6 +71,11 @@ Store::Store(const std::filesystem::path& file) {
          " user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,"
          " created_at INTEGER NOT NULL, last_used INTEGER NOT NULL)");
     exec("CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id)");
+    // Whether the owner chose the current email, rather than the person themselves.
+    add_column("email_by_owner", "INTEGER NOT NULL DEFAULT 1");
+    add_column("google_id", "TEXT");
+    add_column("admin", "INTEGER NOT NULL DEFAULT 0");
+    exec("CREATE UNIQUE INDEX IF NOT EXISTS users_google ON users(google_id)");
 }
 
 Store::~Store() { sqlite3_close(db_); }
@@ -78,6 +83,22 @@ Store::~Store() { sqlite3_close(db_); }
 void Store::exec(const char* sql) {
     if (sqlite3_exec(db_, sql, nullptr, nullptr, nullptr) != SQLITE_OK)
         throw std::runtime_error(std::string("sqlite: ") + sqlite3_errmsg(db_));
+}
+
+void Store::add_column(const std::string& name, const std::string& type) {
+    Statement q(db_, "SELECT 1 FROM pragma_table_info('users') WHERE name = ?");
+    if (!q.bind(1, name).step()) exec(("ALTER TABLE users ADD COLUMN " + name + " " + type).c_str());
+}
+
+std::optional<User> Store::user_by_google(const std::string& google_id, const std::string& email) {
+    std::lock_guard lock(mutex_);
+    // Changes nothing if either of the two is already tied to another.
+    Statement tie(db_, "UPDATE OR IGNORE users SET google_id = ?"
+                       " WHERE email = ? AND email_by_owner = 1 AND google_id IS NULL");
+    tie.bind(1, google_id).bind(2, email).step();
+    Statement q(db_, "SELECT id, email, password_hash, created_at FROM users WHERE google_id = ?");
+    if (!q.bind(1, google_id).step()) return std::nullopt;
+    return read_user(q);
 }
 
 std::optional<User> Store::user_by_email(const std::string& email) {
@@ -89,9 +110,14 @@ std::optional<User> Store::user_by_email(const std::string& email) {
 
 std::vector<User> Store::users() {
     std::lock_guard lock(mutex_);
-    Statement q(db_, "SELECT id, email, password_hash, created_at FROM users ORDER BY id");
+    Statement q(db_, "SELECT id, email, password_hash, created_at, CASE WHEN google_id IS NOT NULL THEN 'linked'"
+                     " WHEN email_by_owner THEN 'allowed' ELSE 'no' END, admin FROM users ORDER BY id");
     std::vector<User> out;
-    while (q.step()) out.push_back(read_user(q));
+    while (q.step()) {
+        out.push_back(read_user(q));
+        out.back().google = q.text(4);
+        out.back().admin = q.integer(5) != 0;
+    }
     return out;
 }
 
@@ -102,11 +128,11 @@ std::int64_t Store::user_count() {
     return q.integer(0);
 }
 
-bool Store::create_user(const std::string& email, const std::string& password_hash) {
+bool Store::create_user(const std::string& email, const std::string& password_hash, bool by_owner) {
     std::lock_guard lock(mutex_);
-    Statement q(db_, "INSERT INTO users (email, password_hash, created_at) VALUES (?, ?, ?)"
+    Statement q(db_, "INSERT INTO users (email, password_hash, created_at, email_by_owner) VALUES (?, ?, ?, ?)"
                      " ON CONFLICT(email) DO NOTHING");
-    q.bind(1, email).bind(2, password_hash).bind(3, std::int64_t{std::time(nullptr)}).step();
+    q.bind(1, email).bind(2, password_hash).bind(3, std::int64_t{std::time(nullptr)}).bind(4, std::int64_t{by_owner}).step();
     return sqlite3_changes(db_) == 1;
 }
 
@@ -131,7 +157,7 @@ bool Store::set_password(const User& user, const std::string& new_hash) {
 
 bool Store::set_email(std::int64_t user_id, const std::string& email) {
     std::lock_guard lock(mutex_);
-    Statement q(db_, "UPDATE OR IGNORE users SET email = ? WHERE id = ?");
+    Statement q(db_, "UPDATE OR IGNORE users SET email_by_owner = email_by_owner AND email = ?1, email = ?1 WHERE id = ?2");
     q.bind(1, email).bind(2, user_id).step();
     return sqlite3_changes(db_) == 1;
 }
@@ -140,6 +166,18 @@ void Store::delete_user(std::int64_t user_id) {
     std::lock_guard lock(mutex_);
     Statement q(db_, "DELETE FROM users WHERE id = ?");
     q.bind(1, user_id).step();
+}
+
+bool Store::is_admin(std::int64_t user_id) {
+    std::lock_guard lock(mutex_);
+    Statement q(db_, "SELECT 1 FROM users WHERE id = ? AND admin = 1");
+    return q.bind(1, user_id).step();
+}
+
+void Store::set_admin(std::int64_t user_id, bool admin) {
+    std::lock_guard lock(mutex_);
+    Statement q(db_, "UPDATE users SET admin = ? WHERE id = ?");
+    q.bind(1, std::int64_t{admin}).bind(2, user_id).step();
 }
 
 bool Store::create_session(const User& user, const std::string& token_hash) {

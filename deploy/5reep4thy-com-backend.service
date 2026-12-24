@@ -14,6 +14,16 @@ Environment=SITE_BIND=0.0.0.0
 # The shared folder. The line below allows writing to it.
 Environment=SITE_FILES=/srv/5reep4thy-com-files
 ReadWritePaths=/srv/5reep4thy-com-files
+# Published builds, which the server only reads.
+Environment=SITE_RELEASES=/srv/5reep4thy-com-releases
+# The public addresses, SITE_ORIGIN and SITE_PHOTOS_URL, from deploy/site.env.
+EnvironmentFile=-/etc/5reep4thy-com-site.env
+# The switch for the photo server, which the ormas project installs. Its ormas.path unit
+# watches this file and does the starting and stopping.
+Environment=SITE_PHOTOS_SWITCH=/var/lib/5reep4thy-com-backend/photos-switch
+# "Continue with Google" works only at SITE_ORIGIN, and only once 5reep4thy-com-google
+# has written the client ID and secret to this file.
+EnvironmentFile=-/etc/5reep4thy-com-backend.env
 Restart=on-failure
 RestartSec=2
 

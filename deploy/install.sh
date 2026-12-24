@@ -8,6 +8,7 @@ user=web-5reep4thy   # Linux user names cannot start with a digit
 app=/opt/$name
 data=/var/lib/$name
 files=/srv/5reep4thy-com-files
+releases=/srv/5reep4thy-com-releases
 admin=/usr/local/bin/5reep4thy-com-admin
 [ "$(id -u)" = 0 ] || { echo "Run this with sudo." >&2; exit 1; }
 [ -x "build/$name" ] || { echo "Build first: cmake -S . -B build && cmake --build build" >&2; exit 1; }
@@ -21,6 +22,8 @@ chmod 770 "$files"
 for person in "$user" $SUDO_USER; do
   setfacl -m "u:$person:rwx,d:u:$person:rwx,d:o::---" "$files"
 done
+# Whoever runs this publishes releases, with deploy/release.mjs. Everyone can read them.
+install -d -m 755 -o "${SUDO_USER:-root}" "$releases"
 install -m 755 "build/$name" "$app/$name.new"
 mv "$app/$name.new" "$app/$name"
 # For managing accounts: sudo 5reep4thy-com-admin add-user someone@example.com
@@ -30,10 +33,13 @@ cat > "$admin" <<EOF
 cd $app && exec sudo -u $user env SITE_DATA=$data ./$name "\$@"
 EOF
 chmod 755 "$admin"
+install -m 755 deploy/google-setup.sh /usr/local/bin/5reep4thy-com-google
 rm -rf "$app/web"
 cp -R web "$app/web"
 chmod -R a+rX "$app"
 install -m 644 "deploy/$name.service" "/etc/systemd/system/$name.service"
+# Without this file, the addresses from an earlier install stay.
+[ ! -e deploy/site.env ] || install -m 644 deploy/site.env /etc/5reep4thy-com-site.env
 install -D -m 644 deploy/lid.conf /etc/systemd/logind.conf.d/5reep4thy-com-lid.conf
 
 systemctl daemon-reload

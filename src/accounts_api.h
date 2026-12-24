@@ -1,5 +1,6 @@
 #pragma once
 
+#include "google.h"
 #include "server.h"
 #include "store.h"
 
@@ -38,7 +39,8 @@ private:
 // The JSON API under /api/.
 class AccountsApi {
 public:
-    AccountsApi(Store& store, bool signup_open);
+    // Without settings for Google there is no "Continue with Google".
+    AccountsApi(Store& store, bool signup_open, std::optional<GoogleSignIn::Settings> google);
 
     Response handle(const Request& req, std::string_view path);
     std::optional<User> signed_in_user(const RequestHeader& req);
@@ -48,6 +50,7 @@ private:
     Response signup(const Request& req);
     Response login(const Request& req);
     Response logout(const Request& req);
+    Response finish_google(const Request& req);
     Response change_password(const Request& req, const User& user);
     Response change_email(const Request& req, const User& user);
     Response delete_account(const Request& req, const User& user);
@@ -62,6 +65,7 @@ private:
     Store& store_;
     const bool signup_open_;
     const std::string decoy_hash_;  // checked for unknown emails, so both take equally long
+    std::optional<GoogleSignIn> google_;
     GuessLimiter guesses_;
     std::counting_semaphore<2> hashing_{2};  // each hash takes 64 MiB
 
