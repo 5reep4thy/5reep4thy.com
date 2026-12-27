@@ -75,7 +75,10 @@ Response PhotosApi::handle(const Request& req) {
     if (changing && req["X-Site"] != "1") return error(http::status::forbidden, "Missing X-Site header.");
     const auto user = accounts_.signed_in_user(req);
     if (!user) return error(http::status::unauthorized, "Sign in first.");
-    if (!store_.is_admin(user->id)) return error(http::status::forbidden, "Only an admin can do that.");
+    if (!store_.is_admin(user->id)) {
+        if (changing) api::alert("photo server switch refused: " + user->email + " is not an admin, from " + api::visitor(req));
+        return error(http::status::forbidden, "Only an admin can do that.");
+    }
     if (!changing) return state();
 
     boost::system::error_code not_json;

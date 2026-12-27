@@ -176,6 +176,7 @@ try {
     await start({ SITE_PASSWORD_LOGIN: "off", SITE_SIGNUP: "open" });
     assert.equal((await post("login", login)).status, 403);
     assert.equal((await post("signup", { email: "new@example.com", password })).status, 403);
+    assert.match(log, /password request refused: login while passwords are off, from 127\.0\.0\.1/);
     const res = await signIn(pat), cookies = { site_session: res.set.site_session }, now = await session(res);
     assert.deepEqual([now.email, now.passwords, now.google], ["pat@example.com", false, true], "the page needs both after signing out");
     for (const [path, body] of [["password", { password, newPassword: password + "x" }], ["email", { email: "x@example.com", password }],

@@ -25,4 +25,11 @@ std::string percent_encode(std::string_view text);
 // nor text from a visitor that could contain a line break.
 void log(const std::string& line);
 
+// The same for something the owner should know about, such as a refused sign-in. The log
+// marks it as a warning, and alerts.cpp emails those.
+void alert(const std::string& line);
+
+// The address a request came from, for the log.
+std::string visitor(const RequestHeader& req);
+
 }  // namespace api

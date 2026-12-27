@@ -1,0 +1,36 @@
+[Unit]
+Description=Emails about critical events on this machine
+After=network-online.target
+Wants=network-online.target
+# Written by 5reep4thy-com-alerts-setup. Without it there is nowhere to send anything.
+ConditionPathExists=/etc/5reep4thy-com-alerts.curl
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/opt/5reep4thy-com-backend/5reep4thy-com-alerts
+# Its own throwaway user, which may read the log and this one secret.
+DynamicUser=yes
+SupplementaryGroups=systemd-journal
+LoadCredential=mail:/etc/5reep4thy-com-alerts.curl
+Environment=ALERTS_MAIL=%d/mail
+StateDirectory=5reep4thy-com-alerts
+StateDirectoryMode=0700
+Environment=ALERTS_STATE=%S/5reep4thy-com-alerts
+Restart=always
+RestartSec=10
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

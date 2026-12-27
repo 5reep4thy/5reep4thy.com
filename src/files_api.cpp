@@ -55,7 +55,12 @@ std::error_code rename_to_free_name(const fs::path& from, const fs::path& to) {
 }
 
 Response not_found() { return error(http::status::not_found, "That file or folder does not exist."); }
-Response sign_in() { return error(http::status::unauthorized, "Sign in first."); }
+Response sign_in(const RequestHeader& req) {
+    // Opening the page signed out only reads. Trying to change something takes more than that.
+    if (req.method() != http::verb::get && req.method() != http::verb::head)
+        api::alert("file change refused: not signed in, from " + api::visitor(req));
+    return error(http::status::unauthorized, "Sign in first.");
+}
 Response missing_header() { return error(http::status::forbidden, "Missing X-Site header."); }
 Response no_room() { return error(http::status::insufficient_storage, "There is not enough free space on the server."); }
 Response taken() { return error(http::status::conflict, "There is already something with that name."); }
@@ -75,7 +80,7 @@ FilesApi::FilesApi(AccountsApi& accounts, fs::path root) : accounts_(accounts), 
 
 Reply FilesApi::handle(const Request& req, std::string_view path) {
     const auto user = accounts_.signed_in_user(req);
-    if (!user) return sign_in();
+    if (!user) return sign_in(req);
     const bool wants_folder = path.empty() || path.ends_with('/');
     const auto place = resolve(path);
 
@@ -96,7 +101,7 @@ Reply FilesApi::handle(const Request& req, std::string_view path) {
 std::variant<Response, Upload> FilesApi::upload(const RequestHeader& req, std::string_view path) {
     if (req["X-Site"] != "1") return missing_header();
     const auto user = accounts_.signed_in_user(req);
-    if (!user) return sign_in();
+    if (!user) return sign_in(req);
     const auto target = path.ends_with('/') ? std::nullopt : resolve(path);
     if (!target || *target == root_) return bad_name();
     std::error_code ec;

@@ -43,7 +43,7 @@ It asks for a first password. Pass it on privately, and ask them to change it af
 - After 5 wrong passwords for an email, sign-in for it pauses for 30 seconds, doubling up to 16 minutes. There are overall limits too: 60 wrong passwords a minute and, if sign-up is open, 20 attempts an hour.
 - **Email addresses are not checked.** The server sends no email, and people can change their address to any other. Do not treat an account's email as proof of who someone is.
 
-The server logs every sign-in, wrong password, password change, email change, and account created or deleted on the site, with the email but never the password. Attempts refused during a pause are not logged one by one. Accounts you manage from the command line are not in this log.
+The server logs every sign-in, wrong password, refused Google sign-in, password change, email change, and account created or deleted on the site, with the email but never the password. All but the successful sign-ins are marked as warnings, with the address they came from, and can be [emailed to you](#email-alerts). Attempts refused during a pause are not logged one by one. Accounts you manage from the command line are not in this log.
 
 Because emails are not checked, there is no "forgot password" link. The other commands, which also work while the server is running:
 
@@ -170,10 +170,30 @@ On the laptop the accounts are in `/var/lib/5reep4thy-com-backend/accounts.db`, 
 Looking after it:
 
 - The service is called `5reep4thy-com-backend`. See how it is doing with `systemctl status 5reep4thy-com-backend`, and its log with `sudo journalctl -u 5reep4thy-com-backend`.
-- To see only failed attempts: `sudo journalctl -u 5reep4thy-com-backend -g "failed|paused"`. Many in a row, or for emails you do not know, mean someone is guessing.
+- To see only critical events: `sudo journalctl -u 5reep4thy-com-backend -p warning`. Many failed sign-ins in a row, or for emails you do not know, mean someone is guessing.
 - Update Arch every week or two with `sudo pacman -Syu`, since it now faces the internet. If the server fails to start afterwards, a library changed version: run `deploy/push.sh` again to rebuild.
 - Use an Ethernet adapter if you can. Wi-Fi on old MacBooks often needs an extra driver that can break on kernel updates.
 - An old battery that stays plugged in all day can swell. Check it now and then.
+
+### Email alerts
+
+The laptop can email you when something needs attention:
+
+- **Website:** a failed or refused sign-in, an attempt to change files without signing in or to use the photo switch without being an admin, a change to an account, and internal errors.
+- **The machine:** failed SSH logins, wrong passwords for `sudo` (when none was right in the end) or at its screen, a service that crashed, a restart, running out of memory, and disk errors.
+
+To turn it on, after deploying:
+
+1. Turn on 2-Step Verification for the Google account that will send the alerts, then create an app password at https://myaccount.google.com/apppasswords. Anyone who has it can read and send that account's mail, so a separate Gmail account just for sending is safer. You can revoke it there at any time.
+2. Enter the sending address, its app password, and the address that should get the alerts. It sends a test email before saving anything:
+
+   ```bash
+   ssh -t user@laptop sudo 5reep4thy-com-alerts-setup
+   ```
+
+The first email comes about 20 seconds after an event. After that there is at most one every 10 minutes, with everything since the last one, so an attack cannot flood your inbox. If the internet is down, it keeps trying. It cannot tell you that the laptop is off or offline until it is back.
+
+A separate service, `5reep4thy-com-alerts`, does this by reading the system log. The password is in `/etc/5reep4thy-com-alerts.curl`, which only root can read. To turn alerts off, delete that file and run `sudo systemctl stop 5reep4thy-com-alerts`.
 
 ### SSH from anywhere
 
@@ -246,12 +266,16 @@ node tests/api_test.mjs
 ```bash
 node tests/google_test.mjs
 ```
+```bash
+node tests/alerts_test.mjs
+```
 
-Each starts a separate server on a temporary database; the second also a stand-in for Google. Needs Node 18 or newer and a finished build.
+The first two start a separate server on a temporary database, the second also a stand-in for Google. The third uses a stand-in log and mail server, so it sends no email. Needs Node 18 or newer and a finished build.
 
 ## Layout
 
 - `src/` server: `server` (HTTP), `static_files`, `accounts_api`, `files_api` (the shared folder), `releases` (published builds), `photos_api` (the photo server's switch), `api` (what those share), `google` (Google sign-in), `accounts` (email and password rules), `store` (SQLite), `crypto`
+- `src/alerts.cpp` the separate program that emails critical events
 - `web/` homepage, with the about and contact sections; `sky.js` draws the scene in WebGL2, `phone.js` runs the sample phone
 - `web/releases/` published builds
 - `web/account/` sign-in and account page

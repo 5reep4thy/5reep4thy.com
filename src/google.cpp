@@ -204,7 +204,7 @@ GoogleSignIn::Result GoogleSignIn::finish(const RequestHeader& req) {
         })), "answer");
         return {read_token(text(answer, "id_token"), settings_.client_id, derive("nonce", secret)), ""};
     } catch (const std::exception& e) {
-        api::log(std::string("Google sign-in failed: ") + e.what());
+        api::alert(std::string("Google sign-in failed: ") + e.what() + ", from " + api::visitor(req));
         return {{}, "failed"};
     }
 }

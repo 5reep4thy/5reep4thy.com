@@ -1,6 +1,8 @@
 #include "api.h"
 
+#include <algorithm>
 #include <charconv>
+#include <cstdlib>
 #include <iostream>
 
 namespace api {
@@ -72,5 +74,15 @@ std::string percent_encode(std::string_view text) {
 void log(const std::string& line) {
     std::cout << line + '\n' << std::flush;
 }
+
+void alert(const std::string& line) {
+    // systemd reads "<4>" as the level, and leaves it out of the log.
+    static const std::string level = std::getenv("JOURNAL_STREAM") ? "<4>" : "";
+    auto clean = line;
+    std::replace_if(clean.begin(), clean.end(), [](unsigned char c) { return c < ' ' || c == 127; }, '?');
+    log(level + clean);
+}
+
+std::string visitor(const RequestHeader& req) { return req[kVisitor]; }
 
 }  // namespace api

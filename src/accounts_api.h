@@ -59,8 +59,8 @@ private:
     Response start_session(const Request& req, const User& user, Response res);
     // Runs `then` if the password is right; otherwise logs that `action` failed and
     // answers with `if_wrong`.
-    Response with_password(std::string_view action, const std::optional<User>& user, const std::string& email,
-                           const std::string& password, std::string_view if_wrong,
+    Response with_password(const Request& req, std::string_view action, const std::optional<User>& user,
+                           const std::string& email, const std::string& password, std::string_view if_wrong,
                            const std::function<Response()>& then);
 
     Store& store_;

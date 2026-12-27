@@ -185,16 +185,23 @@ test("changing the email", async () => {
   assert.equal((await browser().call("login", { email: "new@example.com", password })).status, 200);
 });
 test("the log shows account activity but never a password or session token", async () => {
-  await logged("account created: " + email);
+  await logged(`account created: ${email} from 127.0.0.1`);
   await logged("signed in: " + email);
-  await logged(`sign-in failed: ${email} (wrong password)`);
-  await logged("sign-in failed: nobody@example.com (no such account)");
-  await logged(`password change failed: ${email} (wrong password)`);
-  await logged("password changed: " + email);
-  await logged("email changed: sam@example.com is now new@example.com");
+  await logged(`sign-in failed: ${email} (wrong password) from 127.0.0.1`);
+  await logged("sign-in failed: nobody@example.com (no such account) from 127.0.0.1");
+  await logged(`password change failed: ${email} (wrong password) from 127.0.0.1`);
+  await logged(`password changed: ${email} from 127.0.0.1`);
+  await logged("email changed: sam@example.com is now new@example.com from 127.0.0.1");
   await logged("signed in: new@example.com");  // the latest one, so everything before it has arrived
   for (const secret of [password, next, a.cookie.split("=")[1], b.cookie.split("=")[1], "scrypt"])
     assert.ok(!log.includes(secret));
+});
+test("the log names the visitor behind a tunnel, whatever else they claim", async () => {
+  const attempt = (name, headers) => browser().call("login", { email: name, password: next }, { "X-Site": "1", ...headers });
+  await attempt("v1@example.com", { "X-Forwarded-For": "10.9.9.9, 203.0.113.7", "X-Visitor": "1.1.1.1" });
+  await logged("sign-in failed: v1@example.com (no such account) from 203.0.113.7");
+  await attempt("v2@example.com", { "X-Forwarded-For": "nonsense", "X-Visitor": "1.1.1.1" });
+  await logged("sign-in failed: v2@example.com (no such account) from 127.0.0.1");
 });
 // Fetch with a signed-in browser's cookie.
 const files = (who, path, init = {}) => fetch(`${SITE}/api/files/${path}`,
@@ -206,6 +213,8 @@ test("files: everyone with an account shares them, nobody else gets in", async (
   for (const init of [{}, { method: "PUT", body }, { method: "DELETE" }])
     assert.equal((await files(stranger, "a.bin", init)).status, 401);
   assert.equal((await files(stranger, "")).status, 401);
+  await logged("file change refused: not signed in, from 127.0.0.1");
+  assert.equal(log.split("file change refused").length, 3, "reading is not reported");
 
   const name = "röntgen & <b>#1%.html";
   assert.equal((await files(a, encodeURIComponent(name), { method: "PUT", body })).status, 201);
@@ -324,8 +333,8 @@ test("sign out and delete account", async () => {
   c.cookie = cookie;
   assert.equal((await c.call("session")).signedIn, false);
   assert.equal((await c.call("login", { email: "new@example.com", password })).status, 403);
-  await logged("account deletion failed: new@example.com (wrong password)");
-  await logged("account deleted: new@example.com");
+  await logged("account deletion failed: new@example.com (wrong password) from 127.0.0.1");
+  await logged("account deleted: new@example.com from 127.0.0.1");
 });
 test("command line: list, reset a password, delete", async () => {
   assert.match(admin(["users"]).stdout, /^\d{4}-\d\d-\d\d  pat@example\.com  \(Google sign-in: no\)\n$/);
@@ -395,6 +404,7 @@ test("photos: only an admin can use the switch, and it shows whether the server 
   assert.equal(readFileSync(file, "utf8"), "off\n");
   assert.equal(admin(["remove-admin", email]).status, 0);
   assert.equal((await a.call("photos", { on: true })).status, 403);
+  await logged(`photo server switch refused: ${email} is not an admin, from 127.0.0.1`);
   await stop();
   await start();
 });
@@ -408,7 +418,7 @@ test("guessing is limited per email, also in parallel, without blocking others",
   const locked = await browser().call("login", { email: target, password: next });
   assert.equal(locked.status, 429);
   assert.ok(locked.retry > 15);
-  await logged(`sign-in failed: ${target} (no such account), paused for 30 s`);
+  await logged(`sign-in failed: ${target} (no such account) from 127.0.0.1, paused for 30 s`);
   assert.equal((await browser().call("login", { email, password })).status, 200);
 });
 test("a flood of sign-ins is shed while pages stay fast", async () => {

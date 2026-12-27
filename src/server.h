@@ -30,6 +30,9 @@ struct Handlers {
     std::function<void(const RequestHeader&, ResponseHeader&)> add_headers;      // to every reply
 };
 
+// The server sets this on every request to the address it came from, whatever was sent.
+inline constexpr const char* kVisitor = "X-Visitor";
+
 // True when the browser addressed this machine directly, as localhost or by IP address,
 // which is plain HTTP. Any other hostname is taken to come through an HTTPS tunnel.
 bool is_local_request(const RequestHeader& req);

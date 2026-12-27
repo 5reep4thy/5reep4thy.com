@@ -11,6 +11,7 @@
 namespace http = boost::beast::http;
 namespace json = boost::json;
 using namespace std::chrono_literals;
+using api::alert;
 using api::error;
 using api::log;
 using api::reply;
@@ -88,7 +89,7 @@ long GuessLimiter::begin(const std::string& email) {
     if (failures_this_minute_ >= kFailuresPerMinute) {
         const long wait = std::max(1L, seconds_until(minute_ + 1min));
         if (!std::exchange(limit_logged_, true))
-            log("too many wrong passwords overall: all sign-ins paused for " + std::to_string(wait) + " s");
+            alert("too many wrong passwords overall: all sign-ins paused for " + std::to_string(wait) + " s");
         return wait;
     }
 
@@ -135,8 +136,10 @@ Response AccountsApi::handle(const Request& req, std::string_view path) {
         if (req["X-Site"] != "1") return error(http::status::forbidden, "Missing X-Site header.");
 
         if (!passwords_ && (path == "signup" || path == "login" || path == "password" || path == "email" ||
-                            path == "delete-account"))
+                            path == "delete-account")) {
+            alert("password request refused: " + std::string(path) + " while passwords are off, from " + api::visitor(req));
             return error(http::status::forbidden, "Passwords are turned off on this site. Use Google to sign in.");
+        }
 
         if (path == "signup") return signup(req);
         if (path == "login") return login(req);
@@ -188,7 +191,7 @@ Response AccountsApi::signup(const Request& req) {
     if (!store_.create_user(email, crypto::hash_password(password), false)) return taken();
     const auto user = store_.user_by_email(email);
     if (!user) return busy();
-    log("account created: " + email);
+    alert("account created: " + email + " from " + api::visitor(req));
     return start_session(req, *user, reply(http::status::created, {{"email", email}}));
 }
 
@@ -196,7 +199,7 @@ Response AccountsApi::login(const Request& req) {
     const auto body = parse_body(req);
     const auto email = email_field(body);
     const auto user = store_.user_by_email(email);
-    return with_password("sign-in", user, email, text_field(body, "password"), "Wrong email or password.", [&] {
+    return with_password(req, "sign-in", user, email, text_field(body, "password"), "Wrong email or password.", [&] {
         auto res = start_session(req, *user, reply(http::status::ok, {{"email", email}}));
         if (res.result() == http::status::ok) log("signed in: " + email);
         return res;
@@ -208,7 +211,8 @@ Response AccountsApi::finish_google(const Request& req) {
     const auto user = identity ? store_.user_by_google(identity->id, identity->email) : std::nullopt;
     if (identity && !user) {
         problem = "not-added";
-        log("Google sign-in refused: " + identity->email + " (not added, or tied to another Google account)");
+        alert("Google sign-in refused: " + identity->email + " (not added, or tied to another Google account) from " +
+              api::visitor(req));
     }
     auto res = api::redirect(user ? "/account/" : "/account/?google=" + problem);
     if (user) {
@@ -229,12 +233,12 @@ Response AccountsApi::logout(const Request& req) {
 Response AccountsApi::change_password(const Request& req, const User& user) {
     const auto body = parse_body(req);
     const auto password = new_password_field(body, "newPassword", user.email);
-    return with_password("password change", user, user.email, text_field(body, "password"), kWrongCurrent, [&] {
+    return with_password(req, "password change", user, user.email, text_field(body, "password"), kWrongCurrent, [&] {
         User updated = user;
         updated.password_hash = crypto::hash_password(password);
         if (!store_.set_password(user, updated.password_hash))
             return error(http::status::conflict, "Your password was just changed elsewhere. Sign in again.");
-        log("password changed: " + user.email);
+        alert("password changed: " + user.email + " from " + api::visitor(req));
         return start_session(req, updated, reply(http::status::ok, {{"ok", true}}));
     });
 }
@@ -242,19 +246,19 @@ Response AccountsApi::change_password(const Request& req, const User& user) {
 Response AccountsApi::change_email(const Request& req, const User& user) {
     const auto body = parse_body(req);
     const auto email = email_field(body);
-    return with_password("email change", user, user.email, text_field(body, "password"), kWrongCurrent, [&] {
+    return with_password(req, "email change", user, user.email, text_field(body, "password"), kWrongCurrent, [&] {
         if (!store_.set_email(user.id, email))
             return error(http::status::conflict, "That email already has an account.");
-        log("email changed: " + user.email + " is now " + email);
+        alert("email changed: " + user.email + " is now " + email + " from " + api::visitor(req));
         return reply(http::status::ok, {{"email", email}});
     });
 }
 
 Response AccountsApi::delete_account(const Request& req, const User& user) {
     const auto password = text_field(parse_body(req), "password");
-    return with_password("account deletion", user, user.email, password, kWrongCurrent, [&] {
+    return with_password(req, "account deletion", user, user.email, password, kWrongCurrent, [&] {
         store_.delete_user(user.id);
-        log("account deleted: " + user.email);
+        alert("account deleted: " + user.email + " from " + api::visitor(req));
         auto res = reply(http::status::ok, {{"ok", true}});
         res.set(http::field::set_cookie, cookie_header(req, ""));
         return res;
@@ -274,7 +278,7 @@ Response AccountsApi::start_session(const Request& req, const User& user, Respon
     return res;
 }
 
-Response AccountsApi::with_password(std::string_view action, const std::optional<User>& user,
+Response AccountsApi::with_password(const Request& req, std::string_view action, const std::optional<User>& user,
                                     const std::string& email, const std::string& password,
                                     std::string_view if_wrong,
                                     const std::function<Response()>& then) {
@@ -290,8 +294,9 @@ Response AccountsApi::with_password(std::string_view action, const std::optional
     const bool correct = crypto::verify_password(password, user ? user->password_hash : decoy_hash_);
     if (!user || !correct) {
         auto line = std::string(action) + " failed: " + email + (user ? " (wrong password)" : " (no such account)");
+        line += " from " + api::visitor(req);
         if (const long pause = guesses_.pause(email)) line += ", paused for " + std::to_string(pause) + " s";
-        log(line);
+        alert(line);
         return error(http::status::forbidden, if_wrong);
     }
     guesses_.succeeded(email);

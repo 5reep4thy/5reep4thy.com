@@ -1,5 +1,7 @@
 #include "server.h"
 
+#include "api.h"
+
 #include <boost/asio/as_tuple.hpp>
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/co_spawn.hpp>
@@ -12,7 +14,6 @@
 
 #include <atomic>
 #include <chrono>
-#include <iostream>
 #include <memory>
 #include <optional>
 #include <type_traits>
@@ -54,13 +55,29 @@ Response plain(http::status status, const char* text) {
     return res;
 }
 
+std::string visitor_of(const Stream& stream, const RequestHeader& req) {
+    beast::error_code failed;
+    const auto peer = stream.socket().remote_endpoint(failed).address();
+    if (failed) return "an unknown address";
+    // A tunnel connects from this machine and names the visitor, last if there are several.
+    // From anywhere else, that header could say anything.
+    if (peer.is_loopback()) {
+        std::string_view named = req["X-Forwarded-For"];
+        named = named.substr(named.rfind(',') + 1);
+        while (named.starts_with(' ')) named.remove_prefix(1);
+        const auto address = asio::ip::make_address(std::string(named), failed);
+        if (!failed) return address.to_string();
+    }
+    return peer.to_string();
+}
+
 // Runs a handler, turning an exception into a 500 reply.
 template <class Result, class Work>
 Result guarded(Work work) {
     try {
         return work();
     } catch (const std::exception& e) {
-        std::cerr << "error: " << e.what() << '\n';
+        api::alert(std::string("error: ") + e.what());
         return plain(http::status::internal_server_error, "Internal error\n");
     }
 }
@@ -73,7 +90,7 @@ asio::awaitable<std::optional<Response>> receive(Stream& stream, beast::flat_buf
     beast::error_code failed;
     parser.get().body().open(upload.file.c_str(), beast::file_mode::write, failed);
     if (failed) {
-        std::cerr << "error: cannot write " << upload.file << ": " << failed.message() << '\n';
+        api::alert("error: cannot write " + upload.file.string() + ": " + failed.message());
         body_unread = true;
         co_return plain(http::status::internal_server_error, "Internal error\n");
     }
@@ -129,6 +146,7 @@ asio::awaitable<void> serve(tcp::socket socket, std::shared_ptr<Site> site) {
         stream.expires_after(kTimeout);
         auto [header_error, header_size] = co_await http::async_read_header(stream, buffer, header, use_tuple);
         if (header_error) break;  // closed, timed out, or not HTTP
+        header.get().set(kVisitor, visitor_of(stream, header.get()));
         const RequestHeader request = header.get().base();
         const bool keep_alive = header.keep_alive();
 
