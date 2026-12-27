@@ -72,7 +72,12 @@ int serve(Store& store, const fs::path& data) {
         google = {google_id, google_secret, env("SITE_ORIGIN", ("http://localhost:" + std::to_string(port)).c_str())};
         if (std::getenv("SITE_GOOGLE_TEST_PORT")) google->test_port = env_port("SITE_GOOGLE_TEST_PORT", "");
     }
-    AccountsApi accounts(store, signup == "open", std::move(google));
+    const auto passwords = env("SITE_PASSWORD_LOGIN", "on");
+    if (passwords != "on" && passwords != "off")
+        throw std::runtime_error("SITE_PASSWORD_LOGIN must be on or off");
+    if (passwords == "off" && !google)
+        throw std::runtime_error("SITE_PASSWORD_LOGIN=off needs Google sign-in, or nobody could sign in");
+    AccountsApi accounts(store, signup == "open", passwords == "on", std::move(google));
     FilesApi files(accounts, env("SITE_FILES", (data / "files").c_str()));
     std::optional<PhotosApi::Settings> photo_server;
     if (const auto file = env("SITE_PHOTOS_SWITCH", ""); !file.empty())

@@ -26,7 +26,7 @@ input {
 .toggle input:checked::before { background: #1d1204; transform: translateX(1.3rem); }
 .toggle input:disabled { opacity: 0.55; cursor: progress; }
 .hint { margin-top: -0.6rem; color: var(--dim); font-size: 0.9375rem; }
-#google { display: grid; gap: 1.1rem; }
+#google, #by-password { display: grid; gap: 1.1rem; }
 .google { display: flex; align-items: center; justify-content: center; gap: 0.7rem; padding: 0.7rem 1.25rem; color: #1f1f1f; background: #fff; border-radius: 6px; font-weight: 600; text-decoration: none; }
 .google:hover { background: #e8edf6; }
 #google p { color: var(--dim); font-size: 0.9375rem; text-align: center; }

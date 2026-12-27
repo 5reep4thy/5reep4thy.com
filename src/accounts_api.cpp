@@ -115,8 +115,9 @@ long GuessLimiter::pause(const std::string& email) {
     return std::max<long>(0, static_cast<long>(left.count()));
 }
 
-AccountsApi::AccountsApi(Store& store, bool signup_open, std::optional<GoogleSignIn::Settings> google)
-    : store_(store), signup_open_(signup_open), decoy_hash_(crypto::hash_password(crypto::random_hex(16))) {
+AccountsApi::AccountsApi(Store& store, bool signup_open, bool passwords, std::optional<GoogleSignIn::Settings> google)
+    : store_(store), signup_open_(signup_open && passwords), passwords_(passwords),
+      decoy_hash_(crypto::hash_password(crypto::random_hex(16))) {
     if (google) google_.emplace(std::move(*google));
 }
 
@@ -132,6 +133,10 @@ Response AccountsApi::handle(const Request& req, std::string_view path) {
         // Other sites cannot send a custom header here without a CORS preflight, which is
         // never granted. Together with the SameSite cookie this stops cross-site requests.
         if (req["X-Site"] != "1") return error(http::status::forbidden, "Missing X-Site header.");
+
+        if (!passwords_ && (path == "signup" || path == "login" || path == "password" || path == "email" ||
+                            path == "delete-account"))
+            return error(http::status::forbidden, "Passwords are turned off on this site. Use Google to sign in.");
 
         if (path == "signup") return signup(req);
         if (path == "login") return login(req);
@@ -151,9 +156,10 @@ Response AccountsApi::handle(const Request& req, std::string_view path) {
 Response AccountsApi::session(const Request& req) {
     if (const auto user = signed_in_user(req))
         return reply(http::status::ok,
-                     {{"signedIn", true}, {"email", user->email}, {"createdAt", user->created_at}});
+                     {{"signedIn", true}, {"email", user->email}, {"createdAt", user->created_at},
+                      {"google", google_ && google_->available(req)}, {"passwords", passwords_}});
     return reply(http::status::ok, {{"signedIn", false}, {"signupOpen", signup_open_},
-                                    {"google", google_ && google_->available(req)}});
+                                    {"google", google_ && google_->available(req)}, {"passwords", passwords_}});
 }
 
 Response AccountsApi::signup(const Request& req) {

@@ -147,17 +147,46 @@ const tests = {
   },
 };
 
-let log = "", failed = 0;
-const server = spawn(binary, { cwd: root, env });
+let log = "", failed = 0, server;
+const start = (extra = {}) => new Promise((resolve, reject) => {
+  let begun = "";
+  server = spawn(binary, { cwd: root, env: { ...env, ...extra } });
+  server.stdout.on("data", (chunk) => { log += chunk; begun += chunk; if (begun.includes("Serving")) resolve(); });
+  server.stderr.on("data", (chunk) => process.stderr.write(chunk));
+  server.on("exit", (code) => reject(new Error("server exited: " + code)));
+});
+const stop = () => new Promise((resolve) => {
+  server.removeAllListeners("exit");
+  server.on("exit", resolve);
+  server.kill();
+});
 try {
-  await new Promise((resolve, reject) => {
-    server.stdout.on("data", (chunk) => { log += chunk; if (log.includes("Serving")) resolve(); });
-    server.stderr.on("data", (chunk) => process.stderr.write(chunk));
-    server.on("exit", (code) => reject(new Error("server exited: " + code)));
-  });
+  await start();
   tests["neither secrets nor codes are logged"] = async () => {
     assert.match(log, /signed in with Google: pat@example\.com/);
     for (const word of [SECRET, "4/abc", "4%2F"]) assert.ok(!log.includes(word));
+  };
+  tests["with passwords off, Google is the only way in"] = async () => {
+    const post = (path, body, cookies) => call("/api/" + path, { method: "POST", cookies, body: JSON.stringify(body) });
+    const login = { email: "pat@example.com", password };
+    assert.equal((await post("login", login)).status, 200);
+    const shown = JSON.parse((await call("/api/session")).text.split("\r\n\r\n")[1]);
+    assert.deepEqual([shown.passwords, shown.google], [true, true]);
+    await stop();
+    await start({ SITE_PASSWORD_LOGIN: "off", SITE_SIGNUP: "open" });
+    assert.equal((await post("login", login)).status, 403);
+    assert.equal((await post("signup", { email: "new@example.com", password })).status, 403);
+    const res = await signIn(pat), cookies = { site_session: res.set.site_session }, now = await session(res);
+    assert.deepEqual([now.email, now.passwords, now.google], ["pat@example.com", false, true], "the page needs both after signing out");
+    for (const [path, body] of [["password", { password, newPassword: password + "x" }], ["email", { email: "x@example.com", password }],
+      ["delete-account", { password }]])
+      assert.equal((await post(path, body, cookies)).status, 403, path);
+    const out = JSON.parse((await call("/api/session")).text.split("\r\n\r\n")[1]);
+    assert.deepEqual([out.passwords, out.signupOpen, out.google], [false, false, true]);
+    assert.equal((await post("logout", {}, cookies)).status, 200);
+    assert.equal((await session(res)).signedIn, false);
+    for (const bad of [{ SITE_PASSWORD_LOGIN: "no" }, { SITE_PASSWORD_LOGIN: "off", SITE_GOOGLE_ID: "", SITE_GOOGLE_SECRET: "" }])
+      assert.equal(spawnSync(binary, { cwd: root, env: { ...env, ...bad }, timeout: 5000 }).status, 1);
   };
   for (const [name, run] of Object.entries(tests)) {
     try { await run(); console.log("ok    " + name); }

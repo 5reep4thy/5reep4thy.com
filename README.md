@@ -21,6 +21,7 @@ Needs CMake, a C++20 compiler, OpenSSL 3 or newer, SQLite and Boost headers. Boo
 | `SITE_FILES` | `data/files` | The shared folder |
 | `SITE_RELEASES` | `data/releases` | Published builds |
 | `SITE_GOOGLE_ID`, `SITE_GOOGLE_SECRET` | | Turn on Google sign-in |
+| `SITE_PASSWORD_LOGIN` | `on` | `off` leaves Google as the only way to sign in |
 | `SITE_ORIGIN` | `http://localhost:8080` | The public address, which Google sends people back to |
 | `SITE_PHOTOS_SWITCH` | | The file that holds `on` or `off` for the photo server. Without it there is no switch |
 | `SITE_PHOTOS_URL` | `http://localhost:2283` | Where people open the photo server |
@@ -84,7 +85,15 @@ To turn it on:
    ssh -t user@laptop sudo 5reep4thy-com-google
    ```
 
-To turn it off, delete that file and restart the service. If the site's address changes, change `SITE_ORIGIN` in `deploy/site.env`, deploy again, and change the redirect URI at Google.
+To make it the only way in, set `SITE_PASSWORD_LOGIN=off` in `deploy/site.env` and deploy. First check with `users` that every account you need is `allowed` or `linked`. While passwords are off:
+
+- Signing in, changing the password or email, and deleting an account on the site are refused, as they all ask for a password. Use the command line for these.
+- Sign-in works only at `SITE_ORIGIN`, so not by IP address on the home network.
+- Devices that are already signed in stay so until their session ends.
+
+If you get locked out, set it to `on` in `/etc/5reep4thy-com-site.env` on the laptop and run `sudo systemctl restart 5reep4thy-com-backend`. The old passwords still work.
+
+To turn Google off, set passwords to `on` first, then delete that file and restart the service. If the site's address changes, change `SITE_ORIGIN` in `deploy/site.env`, deploy again, and change the redirect URI at Google.
 
 ## Files
 

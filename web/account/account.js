@@ -174,6 +174,9 @@ try {
   $("#google").hidden = !session.google;
   if (googleProblem) notice(googleProblem);
   signupOpen = session.signupOpen ?? signupOpen;
+  // The server refuses these too when passwords are off.
+  for (const id of ["or", "by-password", "password", "change-email", "delete"]) $("#" + id).hidden = !session.passwords;
+  $("#elsewhere").hidden = session.passwords || session.google;
   if (session.signedIn) showSettings(session.email);
   else show("login");
 } catch (error) {

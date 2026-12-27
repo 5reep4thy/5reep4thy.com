@@ -39,8 +39,9 @@ private:
 // The JSON API under /api/.
 class AccountsApi {
 public:
-    // Without settings for Google there is no "Continue with Google".
-    AccountsApi(Store& store, bool signup_open, std::optional<GoogleSignIn::Settings> google);
+    // Without settings for Google there is no "Continue with Google". Without passwords it is
+    // the only way in, and everything that asks for a password is refused.
+    AccountsApi(Store& store, bool signup_open, bool passwords, std::optional<GoogleSignIn::Settings> google);
 
     Response handle(const Request& req, std::string_view path);
     std::optional<User> signed_in_user(const RequestHeader& req);
@@ -64,6 +65,7 @@ private:
 
     Store& store_;
     const bool signup_open_;
+    const bool passwords_;
     const std::string decoy_hash_;  // checked for unknown emails, so both take equally long
     std::optional<GoogleSignIn> google_;
     GuessLimiter guesses_;
