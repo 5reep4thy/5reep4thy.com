@@ -68,6 +68,19 @@ body.spinning { cursor: grabbing; user-select: none; -webkit-user-select: none; 
 .card h3 { font-size: 1.5rem; }
 .card .facts { margin-top: 0.75rem; }
 
+/* The game's picture fills its panel, with the text over the black sky. */
+.moon { position: relative; overflow: hidden; border-radius: 28px; background: #000; display: grid; }
+.moon img { grid-area: 1 / 1; width: 100%; height: 100%; min-height: 30rem; object-fit: cover; }
+.moon::before { content: ""; grid-area: 1 / 1; z-index: 1; background: linear-gradient(100deg, rgb(0 0 0 / 0.85) 25%, transparent 62%); }
+.moon > div { z-index: 1; grid-area: 1 / 1; position: relative; align-self: start; max-width: 36rem; padding: clamp(1.5rem, 5vw, 4rem); text-shadow: 0 0 12px #000; }
+.moon .primary { text-shadow: none; }
+@media (max-width: 700px) {
+  .moon { grid-template-rows: auto auto; }
+  .moon::before { display: none; }
+  .moon img { grid-area: 2 / 1; min-height: 0; height: auto; }
+  .moon > div { padding-bottom: 1.5rem; }
+}
+
 .steps { list-style: none; margin: 2rem 0 0; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 1.25rem; }
 .steps li { padding: 1.75rem; border-radius: 20px; background: rgb(17 26 44 / 0.94); }
 .steps h3 { font-size: 1.35rem; margin-bottom: 0.4rem; }

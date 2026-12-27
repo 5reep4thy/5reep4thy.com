@@ -1,0 +1,5 @@
+.page main { max-width: 56rem; }
+.game .shot { display: block; margin: calc(-1 * clamp(1.25rem, 4vw, 2.25rem)); margin-bottom: 1.75rem; }
+.game img { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 19px 19px 0 0; background: #11151d; }
+.page .game h2 { margin-bottom: 0.5rem; }
+.game p { max-width: 40rem; }

@@ -1,6 +1,6 @@
 # Homepage
 
-A personal homepage set in space, with app releases to download and user accounts, served by a small C++20 server.
+A personal homepage set in space, with app releases to download, user accounts and a multiplayer Moon game, served by a small C++20 server.
 
 ## Run it
 
@@ -11,6 +11,8 @@ A personal homepage set in space, with app releases to download and user account
 Then open http://localhost:8080. Web files are read at startup, so restart after editing anything in `web/`.
 
 Needs CMake, a C++20 compiler, OpenSSL 3 or newer, SQLite and Boost headers. Boost is looked for in `../boost` first, then in the system.
+
+The [game](#games) also needs [Emscripten](https://emscripten.org/) 6 (`brew install emscripten`). Without it, `run.sh` says so and starts the site without the game.
 
 | Setting (environment variable) | Default | |
 |---|---|---|
@@ -104,6 +106,24 @@ Everyone with an account can use one shared folder, at `/files/`: upload, downlo
 - Symbolic links and names starting with a dot are ignored, so nothing outside the folder can be reached. Folders cannot be uploaded or downloaded whole.
 - Downloads are always saved, never opened as pages on this site.
 - Every change is logged with the person's email.
+
+## Games
+
+**Tranquility Crew**, at `/games/moon/`, is an open world on the Moon for up to 32 people at once. Everyone who is signed in and presses Play lands in the same world, whether or not they know each other. They walk, fly a jetpack, drive rovers with up to four people in one, look for 12 landmarks, and fly rockets to a space station.
+
+Four tasks are always open, three on the ground and one at the station. Finishing them raises the level of the shared base, which grows. Most give people different jobs: one keeps the generator running while another repairs the mast, one reads a code out while the others press the pylons in that order, one drills while the rest hold off the aliens. Every task can also be done alone, with fewer hands asked for. Masts, arrays, drills and reactors stay where they were put up (the last 40).
+
+- **Shift clock:** everyone works against the same 15 minutes, with a number of tasks to reach. It runs only while someone plays.
+- **Aliens** go for whoever is nearest, in greater numbers later in the shift, but never come to the base. Click to fire the laser. Someone who goes down can be helped up for 40 seconds, and otherwise starts again at the base. X sends an SOS, which marks the sender for everyone.
+- **Space station:** two rockets stand west of the landing pad and seat four each. A rocket docks if it touches a green ring straight on at less than 2 m/s. The station's capsule goes back to the base without one.
+
+- The game is C++ compiled to WebAssembly. Each player's own computer draws everything with WebGL2, and works out terrain and movement on its own processor cores. The server sends no graphics after the first download of about 400 kB.
+- The server handles messages, tasks, rovers, scores and the base's level over a WebSocket at `/api/moon/play`. It checks what players report, such as how far they moved. It also moves the aliens and decides what a laser hits, who is hurt and when a rocket docks. Scores, the base's level and what has been built are kept in `accounts.db`.
+- Players see each other's callsign, chosen when joining, and never the email. Chat messages are not stored or logged.
+- Over plain HTTP by IP address, browsers allow a page only one core, so a second build is used there. It looks the same but can run slower.
+- The game lowers its resolution by itself when a computer cannot keep up. Players can also choose Fast, Balanced or Best in its menu (Esc). Fast draws about an eighth of the pixels of Best on a sharp screen, with simpler shadows, no glow and less scenery.
+
+`game/build.sh` compiles it into `web/games/moon/build/`, which Git ignores. `run.sh` and `deploy/push.sh` do that for you, on this computer, so the laptop needs no Emscripten. `game/shared/` is compiled into both the game and the server, so always deploy the two together, as `push.sh` does. Deploying ends the games in progress.
 
 ## Photo backup
 
@@ -269,15 +289,24 @@ node tests/google_test.mjs
 ```bash
 node tests/alerts_test.mjs
 ```
+```bash
+node tests/moon_test.mjs
+```
+```bash
+node tests/moon_tasks_test.mjs
+```
 
-The first two start a separate server on a temporary database, the second also a stand-in for Google. The third uses a stand-in log and mail server, so it sends no email. Needs Node 18 or newer and a finished build.
+The first two start a separate server on a temporary database, the second also a stand-in for Google. The third uses a stand-in log and mail server, so it sends no email. The last two play the game's server side with made-up players: first who gets in and what they may do, then every task, the aliens and the station. Needs Node 18 or newer and a finished build.
 
 ## Layout
 
 - `src/` server: `server` (HTTP), `static_files`, `accounts_api`, `files_api` (the shared folder), `releases` (published builds), `photos_api` (the photo server's switch), `api` (what those share), `google` (Google sign-in), `accounts` (email and password rules), `store` (SQLite), `crypto`
 - `src/alerts.cpp` the separate program that emails critical events
+- `src/moon.cpp` the game's world on the server
+- `game/` the game itself: `shared/` (the terrain and the messages, used by the server too) and `src/` (graphics, movement, network)
 - `web/` homepage, with the about and contact sections; `sky.js` draws the scene in WebGL2, `phone.js` runs the sample phone
 - `web/releases/` published builds
 - `web/account/` sign-in and account page
 - `web/files/` the shared folder
+- `web/games/` the games page, and the game's page with its on-screen text, map and sound
 - `deploy/` files for the laptop

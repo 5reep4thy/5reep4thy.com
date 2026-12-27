@@ -6,6 +6,7 @@ import { startSky } from "/sky.js";
 const orbits = [
   [1.28, 0.42, 0.5, 64, 2.5],
   [1.24, -0.62, 2.1, 78, 4.4],
+  [1.34, 0.8, 3.7, 84, 1.2],
   [1.3, 0.2, 5.2, 92, 3.5],
 ];
 const layer = document.querySelector("#satellites");

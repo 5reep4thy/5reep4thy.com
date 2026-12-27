@@ -11,17 +11,21 @@
 #include <boost/asio/strand.hpp>
 #include <boost/asio/use_awaitable.hpp>
 #include <boost/beast/core.hpp>
+#include <boost/beast/websocket.hpp>
 
 #include <atomic>
 #include <chrono>
+#include <deque>
 #include <memory>
 #include <optional>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace asio = boost::asio;
 namespace beast = boost::beast;
 namespace http = beast::http;
+namespace websocket = beast::websocket;
 using tcp = asio::ip::tcp;
 using namespace std::chrono_literals;
 
@@ -31,6 +35,8 @@ constexpr std::size_t kMaxHeader = 16 * 1024;
 constexpr std::size_t kMaxBody = 16 * 1024;
 constexpr int kMaxConnections = 512;
 constexpr std::size_t kRoomCheckEvery = 16 * 1024 * 1024;
+constexpr std::size_t kMaxMessage = 1024;           // from a visitor, over a WebSocket
+constexpr std::size_t kMaxWaiting = 256 * 1024;     // a visitor this far behind is cut off
 constexpr auto kTimeout = 15s;
 constexpr auto kDownloadTimeout = 120s;  // for each piece; mobile networks and the tunnel can stall for a while
 constexpr auto use_tuple = asio::as_tuple(asio::use_awaitable);
@@ -131,6 +137,82 @@ asio::awaitable<bool> send(Stream& stream, http::response<Body>& res, bool heade
     co_return true;
 }
 
+class OpenSocket final : public Socket, public std::enable_shared_from_this<OpenSocket> {
+public:
+    explicit OpenSocket(Stream stream) : stream_(std::move(stream)) {}
+
+    websocket::stream<Stream>& stream() { return stream_; }
+
+    void send(std::shared_ptr<const std::string> message) override {
+        waiting_ += message->size();
+        asio::post(stream_.get_executor(), [self = shared_from_this(), message = std::move(message)]() mutable {
+            if (self->ended_) return;
+            if (self->waiting_ > kMaxWaiting) return self->drop();
+            self->queue_.push_back(std::move(message));
+            if (self->queue_.size() == 1) self->write();
+        });
+    }
+    void close() override {
+        asio::post(stream_.get_executor(), [self = shared_from_this()] {
+            self->closing_ = true;
+            if (self->queue_.empty()) self->finish();
+        });
+    }
+    std::size_t waiting() const override { return waiting_; }
+
+private:
+    void write() {
+        stream_.async_write(asio::buffer(*queue_.front()), [self = shared_from_this()](beast::error_code error, std::size_t) {
+            if (error) return self->drop();
+            self->waiting_ -= self->queue_.front()->size();
+            self->queue_.pop_front();
+            if (!self->queue_.empty()) self->write();
+            else if (self->closing_) self->finish();
+        });
+    }
+    void finish() {
+        if (std::exchange(ended_, true)) return;
+        stream_.async_close(websocket::close_code::normal, [self = shared_from_this()](beast::error_code) {});
+    }
+    void drop() {
+        ended_ = true;
+        beast::get_lowest_layer(stream_).cancel();  // the reader notices and ends the connection
+    }
+
+    websocket::stream<Stream> stream_;
+    std::deque<std::shared_ptr<const std::string>> queue_;  // the first is being sent
+    std::atomic<std::size_t> waiting_{0};
+    bool closing_ = false, ended_ = false;
+};
+
+asio::awaitable<void> converse(Stream stream, const http::request<http::empty_body>& request, const SocketEvents& events) {
+    stream.expires_never();  // the WebSocket has its own timeouts
+    beast::error_code ignored;
+    stream.socket().set_option(tcp::no_delay(true), ignored);
+    const auto socket = std::make_shared<OpenSocket>(std::move(stream));
+    auto& ws = socket->stream();
+    ws.set_option(websocket::stream_base::timeout{kTimeout, 40s, true});  // pings, so a lost connection is noticed
+    ws.read_message_max(kMaxMessage);
+    ws.binary(true);
+    if (auto [error] = co_await ws.async_accept(request, use_tuple); error) co_return;
+    const auto safely = [](const auto& call) {
+        try {
+            call();
+        } catch (const std::exception& e) {
+            api::alert(std::string("error: ") + e.what());
+        }
+    };
+    safely([&] { events.opened(socket); });
+    beast::flat_buffer buffer;
+    for (;;) {
+        auto [error, size] = co_await ws.async_read(buffer, use_tuple);
+        if (error) break;
+        safely([&] { events.message(beast::buffers_to_string(buffer.data())); });
+        buffer.consume(buffer.size());
+    }
+    safely([&] { events.closed(); });
+}
+
 asio::awaitable<void> serve(tcp::socket socket, std::shared_ptr<Site> site) {
     ConnectionCount count(site);
     Stream stream(std::move(socket));
@@ -151,7 +233,15 @@ asio::awaitable<void> serve(tcp::socket socket, std::shared_ptr<Site> site) {
         const bool keep_alive = header.keep_alive();
 
         Reply reply;
-        if (request.method() == http::verb::put) {
+        if (websocket::is_upgrade(header.get())) {
+            auto start = guarded<std::variant<Response, SocketEvents>>([&] { return handlers.socket(request); });
+            if (const auto* events = std::get_if<SocketEvents>(&start)) {
+                co_await converse(std::move(stream), header.get(), *events);
+                co_return;
+            }
+            reply = std::move(std::get<Response>(start));
+            body_unread = true;
+        } else if (request.method() == http::verb::put) {
             auto start = guarded<std::variant<Response, Upload>>([&] { return handlers.upload(request); });
             if (const auto* upload = std::get_if<Upload>(&start)) {
                 auto res = co_await receive(stream, buffer, header, *upload, body_unread);

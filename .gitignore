@@ -1,5 +1,6 @@
 /build/
 /data/
+/web/games/moon/build/
 .DS_Store
 /deploy/site.env
 *.jks

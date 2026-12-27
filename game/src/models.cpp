@@ -1,0 +1,853 @@
+#include "models.h"
+
+#include <station.h>
+#include <world.h>
+
+#include <array>
+#include <map>
+
+// ---- shapes ----
+
+int Shape::vertex(Vec3 position, Vec3 normal) {
+    const Vec3 p = point(at, position);
+    // Right for uneven scaling along the axes too.
+    const Vec3 a = vector(at, {1, 0, 0}), b = vector(at, {0, 1, 0}), c = vector(at, {0, 0, 1});
+    const Vec3 n = normalize(a * (normal.x / dot(a, a)) + b * (normal.y / dot(b, b)) + c * (normal.z / dot(c, c)));
+    const auto small = [](float v) { return static_cast<std::int8_t>(std::lround(v * 127)); };
+    const auto byte = [](float v) { return static_cast<std::uint8_t>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255)); };
+    vertices.push_back({p.x, p.y, p.z, small(n.x), small(n.y), small(n.z), 0, byte(paint.r), byte(paint.g), byte(paint.b), byte(paint.glow),
+                        byte(paint.metal), byte(paint.rough), byte(paint.tint), byte(paint.rock)});
+    return static_cast<int>(vertices.size()) - 1;
+}
+
+template <class F>
+void Shape::sheet(int across, int along, F surface) {
+    const auto first = static_cast<std::uint32_t>(vertices.size());
+    for (int j = 0; j <= along; ++j)
+        for (int i = 0; i <= across; ++i) {
+            const auto [p, n] = surface(static_cast<float>(i) / static_cast<float>(across), static_cast<float>(j) / static_cast<float>(along));
+            vertex(p, n);
+        }
+    const auto w = static_cast<std::uint32_t>(across + 1);
+    for (std::uint32_t j = 0; j < static_cast<std::uint32_t>(along); ++j)
+        for (std::uint32_t i = 0; i < static_cast<std::uint32_t>(across); ++i) {
+            const std::uint32_t a = first + j * w + i;
+            for (const auto v : {a, a + w, a + 1, a + 1, a + w, a + w + 1}) indices.push_back(v);
+        }
+}
+
+using Point = std::pair<Vec3, Vec3>;
+
+void Shape::ball(Vec3 radius, int around, float squareness) {
+    const auto bulge = [&](float v) { return std::copysign(std::pow(std::abs(v), squareness), v); };
+    const auto flat = [&](float v) { return std::copysign(std::pow(std::abs(v), 2 - squareness), v); };
+    sheet(around, around / 2, [&](float u, float v) -> Point {
+        const float a = -u * 2 * kPi, b = (v - 0.5f) * kPi;
+        const float ca = std::cos(a), sa = std::sin(a), cb = std::cos(b), sb = std::sin(b);
+        return {{radius.x * bulge(cb) * bulge(ca), radius.y * bulge(sb), radius.z * bulge(cb) * bulge(sa)},
+                {flat(cb) * flat(ca) / radius.x, flat(sb) / radius.y, flat(cb) * flat(sa) / radius.z}};
+    });
+}
+
+void Shape::box(Vec3 half, float bevel) {
+    bevel = std::min({bevel, half.x * 0.9f, half.y * 0.9f, half.z * 0.9f});
+    const Vec3 in = half - Vec3{bevel, bevel, bevel};
+    // Six faces, each a 3 by 3 grid whose outer strip leans over to meet its neighbour.
+    for (int axis = 0; axis < 3; ++axis)
+        for (const float side : {-1.0f, 1.0f}) {
+            const auto place = [&](float out, float a, float b) {
+                return axis == 0 ? Vec3{out, a * side, b} : axis == 1 ? Vec3{b, out, a * side} : Vec3{a * side, b, out};
+            };
+            const float ia = axis == 0 ? in.y : axis == 1 ? in.z : in.x, ib = axis == 0 ? in.z : axis == 1 ? in.x : in.y;
+            const float o = axis == 0 ? half.x : axis == 1 ? half.y : half.z, lean = bevel * 0.293f;
+            sheet(3, 3, [&](float u, float v) -> Point {
+                const int i = static_cast<int>(std::lround(u * 3)), j = static_cast<int>(std::lround(v * 3));
+                const bool ea = i == 0 || i == 3, eb = j == 0 || j == 3;
+                const float sa = i < 2 ? -1.0f : 1.0f, sb = j < 2 ? -1.0f : 1.0f;
+                const float a = sa * (ia + (ea ? bevel - lean : 0)), b = sb * (ib + (eb ? bevel - lean : 0));
+                return {place(side * (o - (ea || eb ? lean : 0)), a, b), normalize(place(side, ea ? sa : 0, eb ? sb : 0))};
+            });
+        }
+}
+
+void Shape::tube(float bottom, float top, float height, int around, bool caps) {
+    const float lean = (bottom - top) / height;
+    sheet(around, 1, [&](float u, float v) -> Point {
+        const float a = -u * 2 * kPi, r = mix(bottom, top, v);
+        return {{r * std::cos(a), v * height, r * std::sin(a)}, normalize({std::cos(a), lean, std::sin(a)})};
+    });
+    if (!caps) return;
+    for (const bool upper : {false, true}) {
+        const float r = upper ? top : bottom, y = upper ? height : 0, sign = upper ? 1.0f : -1.0f;
+        if (r < 1e-4f) continue;
+        sheet(around, 1, [&](float u, float v) -> Point {
+            const float a = -u * 2 * kPi * sign, d = r * (1 - v);
+            return {{d * std::cos(a), y, d * std::sin(a)}, {0, sign, 0}};
+        });
+    }
+}
+
+void Shape::capsule(float radius, float height, int around) {
+    sheet(around, 9, [&](float u, float v) -> Point {
+        const float a = -u * 2 * kPi;
+        const int row = static_cast<int>(std::lround(v * 9));
+        const float b = row < 5 ? -kPi / 2 + static_cast<float>(row) * kPi / 8 : static_cast<float>(row - 5) * kPi / 8;
+        const Vec3 n{std::cos(b) * std::cos(a), std::sin(b), std::cos(b) * std::sin(a)};
+        return {n * radius + Vec3{0, row < 5 ? 0 : height, 0}, n};
+    });
+}
+
+void Shape::ring(float radius, float thickness, int around, int across) {
+    sheet(around, across, [&](float u, float v) -> Point {
+        const float a = -u * 2 * kPi, b = v * 2 * kPi;
+        const Vec3 n{std::cos(b) * std::cos(a), std::sin(b), std::cos(b) * std::sin(a)};
+        return {Vec3{radius * std::cos(a), 0, radius * std::sin(a)} + n * thickness, n};
+    });
+}
+
+void Shape::dish(float radius, float depth, int around) {
+    for (const float side : {1.0f, -1.0f})
+        sheet(around, 6, [&](float u, float v) -> Point {
+            const float a = u * 2 * kPi * side, r = radius * std::max(1 - v, 0.001f);
+            return {{r * std::cos(a), depth * r * r / (radius * radius) - (side < 0 ? 0.03f : 0), r * std::sin(a)},
+                    normalize(Vec3{-2 * depth * r / (radius * radius) * std::cos(a), 1, -2 * depth * r / (radius * radius) * std::sin(a)} * side)};
+        });
+}
+
+void Shape::beam(Vec3 from, Vec3 to, float radius, int around) {
+    const Mat4 was = at;
+    const Vec3 d = to - from;
+    const Vec3 n = normalize(d);
+    at = at * move(from) * turn(n.y < -0.999f ? around ? ::around({1, 0, 0}, kPi) : Quat{} : upright(n));
+    tube(radius, radius, length(d), around);
+    at = was;
+}
+
+void Shape::cloth(float width, float top, float bottom) {
+    sheet(28, 3, [&](float u, float v) -> Point {
+        const float x = u * width, e = 0.01f;
+        return {{x, mix(bottom, top, v), fold(x)}, normalize({-(fold(x + e) - fold(x - e)) / (2 * e), 0, 1})};
+    });
+}
+
+// A ball of triangles, pushed in and out and cut flat here and there.
+void Shape::stone(std::uint32_t seed, int detail, float roughness) {
+    const float g = 1.618034f;
+    std::vector<Vec3> points = {{-1, g, 0}, {1, g, 0}, {-1, -g, 0}, {1, -g, 0}, {0, -1, g}, {0, 1, g}, {0, -1, -g}, {0, 1, -g}, {g, 0, -1}, {g, 0, 1}, {-g, 0, -1}, {-g, 0, 1}};
+    std::vector<std::array<int, 3>> faces = {{0, 11, 5}, {0, 5, 1}, {0, 1, 7}, {0, 7, 10}, {0, 10, 11}, {1, 5, 9}, {5, 11, 4}, {11, 10, 2}, {10, 7, 6}, {7, 1, 8},
+                                             {3, 9, 4}, {3, 4, 2}, {3, 2, 6}, {3, 6, 8}, {3, 8, 9}, {4, 9, 5}, {2, 4, 11}, {6, 2, 10}, {8, 6, 7}, {9, 8, 1}};
+    for (auto& p : points) p = normalize(p);
+    for (int k = 0; k < detail; ++k) {
+        std::map<std::pair<int, int>, int> middles;
+        const auto middle = [&](int a, int b) {
+            const auto [it, added] = middles.try_emplace(std::minmax(a, b), static_cast<int>(points.size()));
+            if (added) points.push_back(normalize(points[a] + points[b]));
+            return it->second;
+        };
+        std::vector<std::array<int, 3>> finer;
+        for (const auto& [a, b, c] : faces) {
+            const int ab = middle(a, b), bc = middle(b, c), ca = middle(c, a);
+            for (const auto& f : {std::array{a, ab, ca}, {b, bc, ab}, {c, ca, bc}, {ab, bc, ca}}) finer.push_back(f);
+        }
+        faces = std::move(finer);
+    }
+    const auto r = [&](int i) { return world::unit(world::hash(i, 3, seed)); };
+    for (auto& p : points) {
+        const Vec3 n = p;
+        float d = 1 + roughness * (0.6f * world::noise(n.x * 1.7f + 9 * r(1), n.y * 1.7f + n.z * 1.3f, seed) + 0.35f * world::noise(n.z * 3.4f, n.x * 3.1f - n.y * 2.7f, seed + 1) +
+                                   0.14f * world::noise(n.y * 8 + n.x * 3, n.z * 8 - n.x * 5, seed + 2));
+        for (int k = 0; k < 7; ++k) {
+            const Vec3 cut = normalize({r(k * 3 + 10) * 2 - 1, r(k * 3 + 11) * 2 - 0.7f, r(k * 3 + 12) * 2 - 1});
+            const float along = dot(n, cut), limit = 0.72f + 0.25f * r(k + 60);
+            if (along * d > limit) d = mix(d, limit / along, 0.85f);
+        }
+        p = {n.x * d, n.y * d * 0.8f, n.z * d};
+    }
+    std::vector<Vec3> normals(points.size());
+    for (const auto& [a, b, c] : faces) {
+        const Vec3 n = cross(points[b] - points[a], points[c] - points[a]);
+        for (const int v : {a, b, c}) normals[v] += n;
+    }
+    const auto first = static_cast<std::uint32_t>(vertices.size());
+    for (std::size_t i = 0; i < points.size(); ++i) vertex(points[i], normalize(normals[i]));
+    for (const auto& f : faces)
+        for (const int v : f) indices.push_back(first + static_cast<std::uint32_t>(v));
+}
+
+// ---- models ----
+
+namespace model {
+namespace {
+
+constexpr Paint kSuit{0.93f, 0.93f, 0.91f, 0, 0.75f}, kGrey{0.55f, 0.57f, 0.6f, 0, 0.6f}, kDark{0.16f, 0.17f, 0.2f, 0, 0.5f};
+constexpr Paint kStripe{1, 1, 1, 0, 0.6f, 0, true}, kSteel{0.82f, 0.83f, 0.85f, 0.9f, 0.32f}, kGold{1.0f, 0.78f, 0.36f, 1, 0.16f};
+constexpr Paint kWhite{0.92f, 0.92f, 0.93f, 0, 0.45f}, kCell{0.07f, 0.1f, 0.3f, 0.5f, 0.14f}, kFoil{0.98f, 0.72f, 0.3f, 1, 0.34f};
+constexpr Paint kWarm{1, 0.82f, 0.5f, 0, 0.4f, 0.55f}, kBlue{0.45f, 0.8f, 1, 0, 0.4f, 0.8f}, kRed{1, 0.3f, 0.2f, 0, 0.4f, 0.9f};
+constexpr Paint kRock{0.44f, 0.43f, 0.42f, 0, 1, 0, false, true}, kGlow{1, 1, 1, 0, 0.5f, 0.6f, true};
+
+Vec3 spot(float x, float y, float z) { return {x, y, z}; }
+
+// A window or hatch ring on a wall that faces +z.
+void porthole(Shape& s, const Mat4& at, float r) {
+    s.put(at * turn_x(kPi / 2)).with(kSteel).ring(r, r * 0.16f, 20, 6);
+    s.with(kWarm).tube(r * 0.95f, r * 0.95f, 0.02f, 20);
+}
+
+void solar_wing(Shape& s, const Mat4& at, int columns, int rows, float cell) {
+    s.with(kSteel).put(at).box(spot(static_cast<float>(columns) * cell / 2 + 0.06f, 0.025f, static_cast<float>(rows) * cell / 2 + 0.06f), 0.01f);
+    s.with(kCell);
+    for (int i = 0; i < columns; ++i)
+        for (int j = 0; j < rows; ++j)
+            s.put(at * move(spot((static_cast<float>(i) - static_cast<float>(columns - 1) / 2) * cell, 0.035f, (static_cast<float>(j) - static_cast<float>(rows - 1) / 2) * cell))).box(spot(cell * 0.47f, 0.01f, cell * 0.47f), 0.004f);
+}
+
+void wheel_shape(Shape& s) {
+    // Lies along x, as an axle does.
+    const Mat4 side = turn_z(kPi / 2);
+    s.put(side).with(kSteel).tube(0.13f, 0.13f, 0.12f, 14);
+    s.put(move(spot(0.13f, 0, 0)) * side).with({0.4f, 0.41f, 0.44f, 0.75f, 0.45f}).tube(0.375f, 0.375f, 0.26f, 26, false);
+    for (const float x : {-0.12f, 0.12f}) s.put(move(spot(x, 0, 0)) * side).with(kSteel).ring(0.37f, 0.022f, 26, 6);
+    for (int i = 0; i < 18; ++i) {  // cleats
+        s.put(turn_x(static_cast<float>(i) * 2 * kPi / 18) * move(spot(0, 0.385f, 0)) * turn_y(0.5f)).with({0.62f, 0.6f, 0.55f, 0.6f, 0.5f}).box(spot(0.12f, 0.012f, 0.025f), 0.005f);
+    }
+    for (int i = 0; i < 6; ++i) {
+        const float a = static_cast<float>(i) * kPi / 3;
+        s.put({}).with(kFoil).beam(spot(0, 0.08f * std::cos(a), 0.08f * std::sin(a)), spot(0, 0.36f * std::cos(a), 0.36f * std::sin(a)), 0.016f, 6);
+    }
+}
+
+void rover_shape(Shape& s, bool wrecked) {
+    // The origin is the middle of the frame. Forward is -z.
+    const Paint frame = wrecked ? Paint{0.5f, 0.48f, 0.45f, 0.5f, 0.7f} : kSteel, body = wrecked ? kGrey : kWhite;
+    s.with(frame);
+    for (const float x : {-0.62f, 0.62f}) s.put(move(spot(x, 0, 0))).box(spot(0.045f, 0.05f, 1.65f), 0.015f);
+    for (const float z : {-1.6f, -0.55f, 0.5f, 1.6f}) s.put(move(spot(0, 0, z))).box(spot(0.66f, 0.04f, 0.045f), 0.015f);
+    s.with(kGrey).put(move(spot(0, 0.03f, 0))).box(spot(0.6f, 0.02f, 1.6f), 0.01f);
+    s.with(body).put(move(spot(0, 0.13f, -1.42f))).box(spot(0.55f, 0.15f, 0.26f), 0.06f);
+    if (!wrecked) s.with(kStripe).put(move(spot(0, 0.29f, -1.42f))).box(spot(0.18f, 0.008f, 0.255f), 0.005f);
+    s.with(kFoil).put(move(spot(0, 0.12f, 1.5f))).box(spot(0.58f, 0.13f, 0.22f), 0.03f);
+    for (const float z : {-0.42f, 0.72f})
+        for (const float x : {-0.36f, 0.36f}) {
+            s.with(kDark).put(move(spot(x, 0.28f, z))).box(spot(0.25f, 0.045f, 0.24f), 0.03f);
+            s.put(move(spot(x, 0.58f, z + 0.27f)) * turn_x(0.16f)).box(spot(0.25f, 0.3f, 0.035f), 0.03f);
+            if (!wrecked) s.with(kStripe).put(move(spot(x, 0.84f, z + 0.335f)) * turn_x(0.16f)).box(spot(0.2f, 0.03f, 0.012f), 0.005f);
+            s.with(frame).put({}).beam(spot(x - 0.2f, 0.02f, z), spot(x - 0.2f, 0.25f, z), 0.02f);
+            s.beam(spot(x + 0.2f, 0.02f, z), spot(x + 0.2f, 0.25f, z), 0.02f);
+        }
+    // The console, the bar over the seats, and the antenna.
+    s.with(kDark).put(move(spot(0, 0.5f, -1.0f)) * turn_x(-0.5f)).box(spot(0.2f, 0.15f, 0.04f), 0.02f);
+    if (!wrecked) s.with(kBlue).put(move(spot(0, 0.5f, -0.957f)) * turn_x(-0.5f)).box(spot(0.16f, 0.1f, 0.005f), 0.003f);
+    s.with(frame).put({}).beam(spot(0, 0.05f, -1.08f), spot(0, 0.4f, -1.0f), 0.03f);
+    for (const float x : {-0.62f, 0.62f}) {
+        s.beam(spot(x, 0, 1.1f), spot(x, 1.45f, 1.2f), 0.03f);
+        for (const float z : {-1.12f, 1.12f}) s.beam(spot(x * 0.9f, 0, z), spot(x * 1.38f, -0.12f, z), 0.035f);
+        // Fenders.
+        for (const float z : {-1.12f, 1.12f})
+            for (int i = -2; i <= 2; ++i) {
+                const float a = static_cast<float>(i) * 0.36f;
+                s.put(move(spot(x * 1.52f, -0.17f + 0.52f * std::cos(a), z + 0.52f * std::sin(a))) * turn_x(a)).with(wrecked ? kGrey : kStripe).box(spot(0.19f, 0.012f, 0.1f), 0.008f);
+                s.with(frame).put({});
+            }
+    }
+    s.beam(spot(-0.62f, 1.45f, 1.2f), spot(0.62f, 1.45f, 1.2f), 0.03f);
+    if (!wrecked) {
+        s.beam(spot(-0.5f, 0.2f, -1.55f), spot(-0.5f, 1.25f, -1.6f), 0.016f);
+        s.put(move(spot(-0.5f, 1.3f, -1.62f)) * turn_x(-0.9f)).with(kFoil).dish(0.33f, 0.1f, 20);
+    }
+    for (const float x : {-0.4f, 0.4f}) {
+        s.with(kSteel).put(move(spot(x, 0.16f, -1.67f)) * turn_x(-kPi / 2)).tube(0.085f, 0.1f, 0.06f, 14);
+        s.with(wrecked ? kDark : Paint{1, 0.95f, 0.82f, 0, 0.3f, 1}).put(move(spot(x, 0.16f, -1.735f)) * turn_x(-kPi / 2)).tube(0.08f, 0.08f, 0.01f, 14);
+        s.with(wrecked ? kDark : kRed).put(move(spot(x, 0.12f, 1.73f))).box(spot(0.07f, 0.03f, 0.01f), 0.004f);
+    }
+}
+
+void legs(Shape& s, int n, float top_r, float top_y, float foot_r, float radius) {
+    for (int i = 0; i < n; ++i) {
+        const float a = (static_cast<float>(i) + 0.5f) * 2 * kPi / static_cast<float>(n), c = std::cos(a), d = std::sin(a);
+        s.put({}).with(kFoil).beam(spot(top_r * c, top_y, top_r * d), spot(foot_r * c, 0.08f, foot_r * d), radius);
+        s.beam(spot(top_r * c, top_y * 0.45f, top_r * d), spot(mix(top_r, foot_r, 0.62f) * c, top_y * 0.4f, mix(top_r, foot_r, 0.62f) * d), radius * 0.6f);
+        s.put(move(spot(foot_r * c, 0, foot_r * d))).with(kSteel).tube(radius * 5, radius * 4, 0.09f, 16);
+    }
+}
+
+void mast_shape(Shape& s) {
+    for (int i = 0; i < 3; ++i) {
+        const float a = static_cast<float>(i) * 2 * kPi / 3 + 0.5f, b = a + 2 * kPi / 3;
+        const auto at = [](float angle, float y) { const float r = mix(0.75f, 0.16f, y / 7); return spot(r * std::cos(angle), y, r * std::sin(angle)); };
+        s.put({}).with(kSteel).beam(at(a, 0), at(a, 7), 0.045f);
+        for (int k = 0; k < 6; ++k) {
+            const float y = static_cast<float>(k) * 1.15f;
+            s.beam(at(a, y), at(b, y + 1.15f), 0.02f, 6);
+            s.beam(at(a, y + 1.15f), at(b, y + 1.15f), 0.02f, 6);
+        }
+        s.put(move(at(a, 0))).with(kGrey).tube(0.22f, 0.18f, 0.12f, 12);
+    }
+    s.put(move(spot(0, 7.2f, 0)) * turn_z(0.5f) * turn_x(0.9f)).with(kWhite).dish(1.15f, 0.36f);
+    s.with(kSteel).put(move(spot(0, 7, 0))).ball(spot(0.2f, 0.2f, 0.2f), 14);
+    s.with(kWhite).put(move(spot(0.95f, 0.6f, 0))).box(spot(0.28f, 0.55f, 0.36f), 0.05f);
+    s.with(kDark).put(move(spot(1.24f, 0.7f, 0))).box(spot(0.01f, 0.3f, 0.26f), 0.01f);
+    s.with(kGlow).put(move(spot(1.25f, 0.85f, 0))).box(spot(0.012f, 0.05f, 0.18f), 0.005f);
+    s.put(move(spot(0, 7.9f, 0))).ball(spot(0.1f, 0.1f, 0.1f), 12);
+}
+
+void hab_shape(Shape& s) {
+    s.with(kGrey).put({}).tube(6.6f, 6.2f, 0.5f, 40);
+    s.with(kWhite).put(move(spot(0, 0.5f, 0))).tube(5.6f, 5.6f, 2.2f, 40, false);
+    s.with(kStripe).put(move(spot(0, 2.0f, 0))).tube(5.63f, 5.63f, 0.28f, 40, false);
+    s.with(kWhite).put(move(spot(0, 2.7f, 0))).ball(spot(5.6f, 3.1f, 5.6f), 40);
+    s.with(kSteel).put(move(spot(0, 2.7f, 0))).ring(5.6f, 0.09f, 48, 6);
+    for (int i = 0; i < 8; ++i) {
+        const float a = static_cast<float>(i) * kPi / 4 + kPi / 8;
+        porthole(s, turn_y(a) * move(spot(0, 1.45f, 5.6f)), 0.42f);
+        const float b = 0.72f;
+        porthole(s, turn_y(a) * move(spot(0, 2.7f + 3.1f * std::sin(b), 5.6f * std::cos(b))) * turn_x(-1.0f), 0.55f);
+        // Ribs over the dome.
+        const float c = a + kPi / 8;
+        for (int k = 0; k < 7; ++k) {
+            const auto on = [&](int n) { const float e = static_cast<float>(n) * kPi / 14; return spot(5.63f * std::cos(e) * std::sin(c), 2.7f + 3.13f * std::sin(e), 5.63f * std::cos(e) * std::cos(c)); };
+            s.put({}).with(kSteel).beam(on(k), on(k + 1), 0.05f, 6);
+        }
+    }
+    s.with(kSteel).put(move(spot(0, 5.75f, 0))).tube(0.9f, 0.7f, 0.35f, 24);
+    s.put({}).beam(spot(0.3f, 6, 0), spot(0.3f, 8.6f, 0), 0.035f);
+    s.with(kRed).put(move(spot(0.3f, 8.65f, 0))).ball(spot(0.09f, 0.09f, 0.09f), 10);
+    // The airlock, towards +z where people arrive.
+    s.with(kWhite).put(move(spot(0, 1.6f, 5.0f)) * turn_x(kPi / 2)).tube(1.35f, 1.35f, 2.6f, 28);
+    s.with(kStripe).put(move(spot(0, 1.6f, 7.3f)) * turn_x(kPi / 2)).tube(1.38f, 1.38f, 0.18f, 28);
+    s.with(kDark).put(move(spot(0, 1.5f, 7.6f))).box(spot(0.62f, 1.02f, 0.06f), 0.05f);
+    s.with(kWarm).put(move(spot(0, 1.95f, 7.67f))).box(spot(0.28f, 0.2f, 0.01f), 0.01f);
+    s.with(kGrey).put(move(spot(0, 0.22f, 8.3f))).box(spot(1.0f, 0.1f, 0.8f), 0.04f);
+    for (const float x : {-1.0f, 1.0f}) s.with(kWarm).put(move(spot(x, 2.75f, 7.5f))).ball(spot(0.1f, 0.1f, 0.1f), 12);
+}
+
+void greenhouse_shape(Shape& s) {
+    s.with(kGrey).put(move(spot(0, 0.15f, 0))).box(spot(3.1f, 0.15f, 6.1f), 0.06f);
+    for (int i = 0; i <= 6; ++i) {
+        const float z = -6 + static_cast<float>(i) * 2;
+        for (int k = 0; k < 10; ++k) {
+            const auto on = [&](int n) { const float a = static_cast<float>(n) * kPi / 10; return spot(2.9f * std::cos(a), 0.3f + 2.7f * std::sin(a), z); };
+            s.put({}).with(kSteel).beam(on(k), on(k + 1), 0.055f, 6);
+            if (i < 6 && k % 2 == 0) s.beam(on(k), on(k) + spot(0, 0, 2), 0.03f, 6);
+        }
+    }
+    for (const float x : {-1.7f, 0.0f, 1.7f}) {
+        s.with(kWhite).put(move(spot(x, 0.6f, 0))).box(spot(0.5f, 0.3f, 5.5f), 0.05f);
+        s.with({0.85f, 0.45f, 0.95f, 0, 0.5f, 0.8f}).put(move(spot(x, 2.3f, 0))).box(spot(0.06f, 0.03f, 5.4f), 0.01f);
+        for (int i = 0; i < 16; ++i) {
+            const float r = world::unit(world::hash(i, static_cast<int>(x * 10), 5));
+            s.with({0.2f + 0.25f * r, 0.62f, 0.22f, 0, 0.7f, 0.04f}).put(move(spot(x + (r - 0.5f) * 0.3f, 1.0f + r * 0.15f, -5.1f + static_cast<float>(i) * 0.68f))).ball(spot(0.32f, 0.28f + 0.25f * r, 0.32f), 8);
+        }
+    }
+}
+
+void lander_shape(Shape& s) {
+    legs(s, 4, 1.7f, 2.2f, 4.2f, 0.09f);
+    s.put(move(spot(0, 1.3f, 0)) * turn_y(kPi / 8)).with(kFoil).tube(2.2f, 2.2f, 1.6f, 8);
+    s.put(move(spot(0, 0.5f, 0))).with(kDark).tube(0.8f, 0.35f, 0.9f, 20, false);
+    s.put(move(spot(0, 2.9f, 0)) * turn_y(kPi / 8)).with(kDark).tube(1.9f, 1.7f, 0.1f, 8);
+    for (int i = 0; i < 9; ++i) s.put({}).with(kSteel).beam(spot(-0.25f, 0.3f + 0.28f * static_cast<float>(i), 3.9f - 0.2f * static_cast<float>(i)), spot(0.25f, 0.3f + 0.28f * static_cast<float>(i), 3.9f - 0.2f * static_cast<float>(i)), 0.02f, 6);
+    // A flag, held out by a rod, bleached by the sun.
+    s.beam(spot(6, 0, 3), spot(6, 2.3f, 3), 0.02f);
+    s.beam(spot(6, 2.25f, 3), spot(7.2f, 2.25f, 3), 0.012f);
+    s.with({0.95f, 0.94f, 0.92f, 0, 0.9f}).put(move(spot(6.6f, 1.88f, 3))).box(spot(0.58f, 0.36f, 0.008f), 0.004f);
+}
+
+// The flag of India on a pole, held out by a rod as there is no wind. 3 by 2, as it should be.
+void flag_shape(Shape& s) {
+    constexpr float kWide = 3.3f, kTall = 2.2f, kTop = 7.6f;
+    s.with(kGrey).put({}).tube(0.5f, 0.35f, 0.25f, 20);
+    s.with(kSteel).put({}).beam(spot(0, 0, 0), spot(0, kTop + 0.25f, 0), 0.055f, 14);
+    s.beam(spot(0, kTop + 0.03f, 0), spot(kWide, kTop + 0.03f, 0), 0.018f);
+    s.with(kFoil).put(move(spot(0, kTop + 0.32f, 0))).ball(spot(0.11f, 0.11f, 0.11f), 16);
+    const Mat4 at = move(spot(0.06f, kTop, 0));
+    const float band = kTall / 3;
+    // Darker than on a screen, as the sun here is strong.
+    s.put(at).with({0.95f, 0.36f, 0.06f, 0, 0.85f}).cloth(kWide, 0, -band);
+    s.with({0.86f, 0.86f, 0.85f, 0, 0.85f}).cloth(kWide, -band, -2 * band);
+    s.with({0.02f, 0.42f, 0.2f, 0, 0.85f}).cloth(kWide, -2 * band, -kTall);
+    // The Ashoka Chakra: navy, 24 spokes, on both sides.
+    const float x = kWide / 2, slope = (Shape::fold(x + 0.01f) - Shape::fold(x - 0.01f)) / 0.02f, r = band * 0.44f;
+    const Mat4 wheel = at * move(spot(x, -kTall / 2, Shape::fold(x))) * turn_y(-std::atan(slope)) * turn_x(kPi / 2);
+    s.with({0.03f, 0.05f, 0.5f, 0, 0.8f}).put(wheel * scale(spot(1, 1.6f, 1))).ring(r, 0.022f, 48, 6);
+    s.ball(spot(0.05f, 0.022f, 0.05f), 14);
+    for (int i = 0; i < 24; ++i) {
+        const float a = static_cast<float>(i) * kPi / 12;
+        s.put(wheel).beam(spot(0, 0, 0), spot(r * std::cos(a), 0, r * std::sin(a)), 0.0095f, 5);
+    }
+}
+
+constexpr Paint kShell{0.27f, 0.2f, 0.36f, 0.25f, 0.3f}, kSkin{0.4f, 0.24f, 0.4f, 0, 0.45f}, kEye{1, 1, 1, 0, 0.3f, 0.9f, true};
+
+// About 1.6 m long, facing -z, with its belly at the origin. Six legs go on separately.
+void stalker_shape(Shape& s) {
+    s.with(kShell).put(move(spot(0, 0.08f, 0.42f)) * turn_x(0.25f)).ball(spot(0.3f, 0.26f, 0.52f), 20);
+    for (int i = 0; i < 4; ++i) s.put(move(spot(0, 0.3f - 0.025f * static_cast<float>(i * i), 0.12f + 0.2f * static_cast<float>(i))) * turn_x(0.9f)).tube(0.07f, 0, 0.26f, 8);
+    s.put(move(spot(0, 0.05f, -0.15f))).ball(spot(0.26f, 0.2f, 0.32f), 18);
+    s.with(kSkin).put(move(spot(0, 0, 0.1f))).ball(spot(0.2f, 0.17f, 0.5f), 16);
+    s.with(kShell).put(move(spot(0, 0.12f, -0.55f)) * turn_x(-0.2f)).ball(spot(0.19f, 0.15f, 0.29f), 18, 0.8f);
+    for (const float x : {-1.0f, 1.0f}) {
+        s.with(kEye).put(move(spot(x * 0.1f, 0.19f, -0.72f))).ball(spot(0.05f, 0.04f, 0.06f), 10);
+        s.put(move(spot(x * 0.15f, 0.2f, -0.6f))).ball(spot(0.028f, 0.028f, 0.04f), 8);
+        s.put(move(spot(x * 0.2f, 0.2f, 0.42f))).ball(spot(0.05f, 0.05f, 0.24f), 10);
+        s.with({0.75f, 0.68f, 0.55f, 0, 0.4f}).put(move(spot(x * 0.1f, 0.02f, -0.74f)) * turn_y(x * -0.35f) * turn_x(-kPi / 2 - 0.2f)).tube(0.04f, 0, 0.32f, 8);
+    }
+}
+
+void mite_shape(Shape& s) {
+    s.with(kShell).put({}).ball(spot(0.62f, 0.2f, 0.42f), 22);
+    s.with(kSkin).put(move(spot(0, -0.08f, 0.05f))).ball(spot(0.4f, 0.2f, 0.36f), 16);
+    for (const float x : {-1.0f, 1.0f}) {
+        s.with(kShell).put(move(spot(x * 0.62f, 0.02f, 0.12f)) * turn_z(x * -0.35f) * turn_y(x * -0.5f)).ball(spot(0.55f, 0.045f, 0.24f), 14);
+        s.with(kEye).put(move(spot(x * 0.17f, 0.08f, -0.36f))).ball(spot(0.07f, 0.06f, 0.06f), 10);
+    }
+    for (int i = -2; i <= 2; ++i) {
+        const float x = static_cast<float>(i) * 0.14f;
+        s.with(kSkin).put({}).beam(spot(x, -0.05f, 0.3f), spot(x * 1.5f, -0.12f, 0.95f), 0.03f, 6);
+        s.with(kEye).put(move(spot(x * 1.5f, -0.12f, 0.98f))).ball(spot(0.045f, 0.045f, 0.045f), 8);
+    }
+}
+
+void nest_shape(Shape& s) {
+    s.with(kShell).put(move(spot(0, 0.2f, 0)) * scale(spot(3.4f, 3.1f, 3.4f))).stone(812, 4, 0.5f);
+    for (int i = 0; i < 9; ++i) {
+        const float a = static_cast<float>(i) * 2 * kPi / 9, r = world::unit(world::hash(i, 0, 61));
+        s.with(kShell).put(move(spot(2.7f * std::cos(a), -0.3f, 2.7f * std::sin(a))) * turn_y(-a) * turn_z(0.55f - r * 0.3f)).tube(0.5f, 0.02f, 3.4f + 2 * r, 9);
+        s.with(kEye).put(move(spot((2.5f + r) * std::cos(a + 0.35f), 0.7f + 1.2f * r, (2.5f + r) * std::sin(a + 0.35f)))).ball(spot(0.38f, 0.5f, 0.38f), 14);
+    }
+}
+
+// Stands on its tail when at rest; the nose is at -z.
+void rocket_shape(Shape& s) {
+    const Mat4 up = turn_x(-kPi / 2);  // so that y runs from the tail to the nose
+    s.with(kWhite).put(up * move(spot(0, -3.2f, 0))).tube(1.3f, 1.3f, 5.8f, 32);
+    s.put(up * move(spot(0, 2.6f, 0))).tube(1.3f, 0.85f, 1.4f, 32);
+    s.with(kSteel).put(up * move(spot(0, 4, 0))).tube(0.8f, 0.75f, 0.75f, 28);
+    s.with(kStripe).put(up * move(spot(0, 4.75f, 0))).ring(0.72f, 0.09f, 32, 8);
+    s.with(kDark).put(up * move(spot(0, 4.72f, 0))).tube(0.62f, 0.6f, 0.1f, 24);
+    s.with(kStripe).put(up * move(spot(0, 1.6f, 0))).tube(1.315f, 1.315f, 0.5f, 32, false);
+    s.put(up * move(spot(0, -2.6f, 0))).tube(1.315f, 1.315f, 0.25f, 32, false);
+    for (int i = 0; i < 4; ++i) {
+        const Mat4 side = up * turn_y(static_cast<float>(i) * kPi / 2 + kPi / 4);
+        porthole(s, side * move(spot(0, 0.5f, 1.29f)), 0.3f);
+        s.with(kGrey).put(side * move(spot(0, 2.1f, 1.32f))).box(spot(0.16f, 0.16f, 0.1f), 0.03f);
+        s.with(kFoil).put(side).beam(spot(0, -1.4f, 1.25f), spot(0, -5.05f, 2.7f), 0.09f, 10);
+        s.beam(spot(0, -3.1f, 1.2f), spot(0, -4.4f, 2.42f), 0.06f, 8);
+        s.with(kSteel).put(side * move(spot(0, -5.2f, 2.75f))).tube(0.42f, 0.34f, 0.12f, 18);
+    }
+    s.with(kDark).put(up * move(spot(0, -4.6f, 0))).tube(0.95f, 0.42f, 1.4f, 26, false);
+    s.with(kSteel).put(up * move(spot(0, -4.6f, 0))).ring(0.95f, 0.05f, 30, 6);
+}
+
+void station_shape(Shape& s) {
+    using ::station::kBoxes;
+    const auto box = [&](int i, float bevel) {
+        const auto& b = kBoxes[i];
+        s.put(move(spot(b.middle.x, b.middle.y, b.middle.z))).box(spot(b.half.x, b.half.y, b.half.z), bevel);
+    };
+    s.with(kWhite);
+    for (int i = 0; i < 5; ++i) box(i, 0.1f);
+    // Inside and round the hub: frames, lights, lockers.
+    for (int i = 0; i < 5; ++i) {
+        const float z = -9 + static_cast<float>(i) * 4.6f;
+        s.with(kSteel);
+        for (const float y : {-5.35f, 5.35f}) s.put(move(spot(0, y, z))).box(spot(8.9f, 0.12f, 0.2f), 0.04f);
+        for (const float x : {-8.85f, 8.85f}) s.put(move(spot(x, 0, z))).box(spot(0.12f, 5.35f, 0.2f), 0.04f);
+        s.with({1, 0.93f, 0.78f, 0, 0.4f, 0.75f});
+        for (const float x : {-4.5f, 4.5f}) s.put(move(spot(x, 4.46f, z + 0.5f))).box(spot(1.6f, 0.04f, 0.16f), 0.02f);
+    }
+    s.with(kStripe);
+    for (const float x : {-8.4f, 8.4f}) s.put(move(spot(x, 0, 10.02f))).box(spot(0.42f, 4.9f, 0.05f), 0.02f);
+    for (const float y : {-4.9f, 4.9f}) s.put(move(spot(0, y, 10.02f))).box(spot(8.8f, 0.42f, 0.05f), 0.02f);
+    for (int i = 0; i < 6; ++i) {
+        const float z = -8 + static_cast<float>(i) * 2.5f;
+        s.with(i % 2 ? kGrey : kWhite).put(move(spot(-7.6f, -2.6f, z))).box(spot(0.4f, 1.7f, 1.1f), 0.08f);
+        s.with(kBlue).put(move(spot(-7.18f, -1.6f, z))).box(spot(0.02f, 0.25f, 0.6f), 0.01f);
+        s.with(kGrey).put(move(spot(7.75f, 1.6f, z))).box(spot(0.25f, 1, 1), 0.08f);
+        s.with(kWarm).put(move(spot(7.48f, 1.6f, z))).box(spot(0.02f, 0.1f, 0.7f), 0.01f);
+    }
+    // The capsule that takes people home.
+    const auto& c = ::station::kCapsule;
+    s.with(kFoil).put(move(spot(c.x, c.y - 1.4f, c.z))).tube(1.35f, 0.7f, 2.3f, 24);
+    s.with(kStripe).put(move(spot(c.x, c.y - 1.2f, c.z))).tube(1.36f, 1.2f, 0.4f, 24, false);
+    s.with({0.3f, 1, 0.5f, 0, 0.4f, 0.8f}).put(move(spot(c.x, c.y + 0.95f, c.z))).ball(spot(0.16f, 0.1f, 0.16f), 12);
+    // Tubes, docking nodes and their ports.
+    s.with(kWhite).put(move(spot(-16, 0, 4)) * turn_z(-kPi / 2)).tube(1.1f, 1.1f, 7.6f, 26);
+    s.put(move(spot(8.4f, 0, 4)) * turn_z(-kPi / 2)).tube(1.1f, 1.1f, 7.6f, 26);
+    s.put(move(spot(0, -9.8f, 4))).tube(1.1f, 1.1f, 4.8f, 26);
+    for (const auto& p : ::station::kPorts) {
+        s.with(kGrey).put(move(spot(p.x, p.y, p.z - 3))).box(spot(2.4f, 2.4f, 2.95f), 0.5f);
+        for (int i = 0; i < 4; ++i) porthole(s, move(spot(p.x, p.y, p.z - 3)) * turn_z(static_cast<float>(i) * kPi / 2) * move(spot(0, 2.4f, 0)) * turn_x(-kPi / 2), 0.6f);
+        s.with(kSteel).put(move(spot(p.x, p.y, p.z - 0.35f)) * turn_x(kPi / 2)).tube(1.1f, 0.95f, 0.35f, 30);
+        s.with(kDark).put(move(spot(p.x, p.y, p.z)) * turn_x(kPi / 2)).tube(0.62f, 0.62f, 0.02f, 24);
+        s.with({0.35f, 1, 0.55f, 0, 0.4f, 0.9f}).put(move(spot(p.x, p.y, p.z)) * turn_x(kPi / 2)).ring(0.95f, 0.06f, 40, 6);
+        for (const float a : {0.0f, 1.0f, 2.0f, 3.0f}) {  // marks to line up with
+            s.put(move(spot(p.x, p.y, p.z)) * turn_z(a * kPi / 2) * move(spot(1.7f, 0, 0.02f))).box(spot(0.45f, 0.05f, 0.03f), 0.01f);
+        }
+    }
+    // The truss, its wings and the shaft of the ring.
+    s.with(kSteel).put(move(spot(0, 6.8f, 0))).box(spot(0.8f, 1.5f, 0.8f), 0.05f);
+    for (const float y : {-0.75f, 0.75f})
+        for (const float z : {-0.75f, 0.75f}) s.put({}).beam(spot(-62, 9 + y, z), spot(62, 9 + y, z), 0.09f, 6);
+    for (int i = -31; i < 31; ++i) {
+        const float x = static_cast<float>(i) * 2, up = i % 2 ? 0.75f : -0.75f;
+        for (const float z : {-0.75f, 0.75f}) s.put({}).beam(spot(x, 9 - up, z), spot(x + 2, 9 + up, z), 0.05f, 5);
+        s.beam(spot(x, 9 + up, -0.75f), spot(x, 9 + up, 0.75f), 0.05f, 5);
+    }
+    for (int i = 13; i < 21; ++i) {
+        const auto& w = kBoxes[i].middle;
+        solar_wing(s, move(spot(w.x, w.y, w.z)) * turn_x(kPi / 2), 4, 9, 1.95f);
+        s.with(kSteel).put({}).beam(spot(w.x, 9, 0), spot(w.x, w.y, 0), 0.12f);
+    }
+    s.with(kWhite).put(move(spot(0, 0, -10.6f)) * turn_x(-kPi / 2)).tube(1.2f, 1.2f, 15.6f, 24);
+    s.with(kGrey);
+    box(22, 0.3f);
+    for (const float x : {-61.5f, 61.5f}) s.with(x < 0 ? kRed : Paint{0.3f, 1, 0.4f, 0, 0.4f, 0.9f}).put(move(spot(x, 9, 0))).ball(spot(0.3f, 0.3f, 0.3f), 12);
+    s.with(kWhite).put(move(spot(-5, 7.6f, -6)) * turn_x(-0.7f) * turn_z(0.4f)).dish(2.4f, 0.7f, 32);
+    s.with(kSteel).put({}).beam(spot(-5, 5.3f, -6), spot(-5, 7.6f, -6), 0.12f);
+}
+
+}  // namespace
+
+Shape build(Id id) {
+    Shape s;
+    switch (id) {
+        // The astronaut is about 1.9 m tall and faces -z. Limbs hang down from their joint.
+        case torso:
+            s.with(kSuit).put(move(spot(0, 0.33f, 0))).ball(spot(0.27f, 0.36f, 0.2f), 24, 0.72f);
+            s.put(move(spot(0, 0.02f, 0))).ball(spot(0.215f, 0.17f, 0.17f), 20, 0.8f);
+            s.with(kSteel).put(move(spot(0, 0.12f, 0)) * scale(spot(1, 1, 0.8f))).ring(0.225f, 0.02f, 28, 8);
+            s.put(move(spot(0, 0.64f, -0.01f))).ring(0.165f, 0.024f, 26, 8);
+            // Life support on the back, controls on the chest.
+            s.with(kWhite).put(move(spot(0, 0.4f, 0.28f))).box(spot(0.24f, 0.33f, 0.12f), 0.05f);
+            s.with(kStripe).put(move(spot(0, 0.62f, 0.4f))).box(spot(0.2f, 0.045f, 0.012f), 0.008f);
+            s.with(kGrey).put(move(spot(0, 0.18f, 0.4f))).box(spot(0.12f, 0.07f, 0.02f), 0.01f);
+            for (const float x : {-0.13f, 0.13f}) s.with(kSteel).put(move(spot(x, 0.02f, 0.3f)) * turn_x(kPi)).tube(0.035f, 0.055f, 0.07f, 12);
+            s.with(kWhite).put(move(spot(0, 0.36f, -0.215f))).box(spot(0.12f, 0.085f, 0.04f), 0.02f);
+            s.with(kBlue).put(move(spot(-0.04f, 0.375f, -0.257f))).box(spot(0.045f, 0.03f, 0.003f), 0.002f);
+            s.with(kRed).put(move(spot(0.06f, 0.375f, -0.257f))).box(spot(0.014f, 0.014f, 0.004f), 0.002f);
+            for (const float x : {-1.0f, 1.0f}) {
+                s.with(kGrey).put({}).beam(spot(x * 0.1f, 0.34f, -0.24f), spot(x * 0.24f, 0.26f, -0.1f), 0.016f);
+                s.beam(spot(x * 0.24f, 0.26f, -0.1f), spot(x * 0.22f, 0.3f, 0.2f), 0.016f);
+                s.with(kStripe).put(move(spot(x * 0.255f, 0.5f, 0)) * turn_z(x * -0.5f)).ball(spot(0.1f, 0.06f, 0.115f), 14);
+            }
+            break;
+        case helmet:
+            s.with(kSuit).put(move(spot(0, 0.17f, 0.012f))).ball(spot(0.185f, 0.2f, 0.195f), 28);
+            s.with(kGold).put(move(spot(0, 0.17f, -0.045f))).ball(spot(0.158f, 0.142f, 0.172f), 28, 0.92f);
+            s.with(kStripe).put(move(spot(0, 0.25f, 0.02f)) * scale(spot(1, 1, 1.05f)) * turn_z(kPi / 2) * move(spot(0, -0.02f, 0))).ring(0.115f, 0.02f, 24, 6);
+            for (const float x : {-0.19f, 0.19f}) {
+                s.with(kGrey).put(move(spot(x, 0.24f, -0.04f))).box(spot(0.025f, 0.03f, 0.05f), 0.01f);
+                s.with({1, 0.95f, 0.85f, 0, 0.3f, 1}).put(move(spot(x, 0.24f, -0.093f))).box(spot(0.018f, 0.02f, 0.004f), 0.003f);
+            }
+            break;
+        case upper_arm:
+            s.with(kSuit).put(move(spot(0, -0.27f, 0))).capsule(0.082f, 0.24f);
+            s.with(kStripe).put(move(spot(0, -0.17f, 0))).tube(0.088f, 0.088f, 0.05f, 18, false);
+            break;
+        case lower_arm:
+            s.with(kSuit).put(move(spot(0, -0.2f, 0))).capsule(0.072f, 0.19f);
+            s.with(kSteel).put(move(spot(0, -0.24f, 0))).ring(0.066f, 0.014f, 18, 6);
+            s.with(kGrey).put(move(spot(0, -0.32f, -0.01f))).ball(spot(0.055f, 0.085f, 0.07f), 14, 0.8f);
+            s.put(move(spot(0, -0.28f, -0.07f)) * turn_x(0.5f)).ball(spot(0.022f, 0.05f, 0.022f), 8);
+            break;
+        case thigh:
+            s.with(kSuit).put(move(spot(0, -0.38f, 0))).capsule(0.105f, 0.34f);
+            s.with(kStripe).put(move(spot(0, -0.24f, 0))).tube(0.112f, 0.112f, 0.045f, 18, false);
+            break;
+        case shin:
+            s.with(kSuit).put(move(spot(0, -0.3f, 0))).capsule(0.09f, 0.28f);
+            s.with(kGrey).put(move(spot(0, -0.36f, 0))).capsule(0.088f, 0.1f);
+            s.put(move(spot(0, -0.435f, -0.045f))).ball(spot(0.085f, 0.06f, 0.165f), 16, 0.7f);
+            s.with(kDark).put(move(spot(0, -0.475f, -0.045f))).box(spot(0.083f, 0.02f, 0.16f), 0.015f);
+            break;
+
+        case rover: rover_shape(s, false); break;
+        case wheel: wheel_shape(s); break;
+        case cargo:
+        case pod:
+            s.with(kWhite).put(move(spot(0, 0.15f, 0))).tube(0.5f, 0.5f, 0.8f, 6);
+            s.with(kFoil).put(move(spot(0, 0.3f, 0))).tube(0.515f, 0.515f, 0.12f, 6, false);
+            s.with(kStripe).put(move(spot(0, 0.72f, 0))).tube(0.515f, 0.515f, 0.1f, 6, false);
+            s.with(kSteel).put(move(spot(0, 0.95f, 0))).tube(0.42f, 0.2f, 0.1f, 6);
+            s.put({}).tube(0.36f, 0.5f, 0.15f, 6);
+            s.with(kGlow).put(move(spot(0, 1.07f, 0))).ball(spot(0.07f, 0.07f, 0.07f), 10);
+            if (id == cargo) break;
+            legs(s, 3, 0.45f, 0.5f, 0.95f, 0.035f);
+            break;
+
+        case rock1: s.with(kRock).stone(11, 3, 0.42f); break;
+        case rock2: s.with(kRock).stone(23, 3, 0.55f); break;
+        case rock3: s.with(kRock).stone(37, 3, 0.36f); break;
+        case pebble: s.with(kRock).stone(41, 1, 0.4f); break;
+
+        case ring:
+            s.with(kGlow).put({}).ring(1, 0.025f, 64, 6);
+            s.put({}).ring(0.8f, 0.01f, 64, 6);
+            break;
+        case sample:
+            for (int i = 0; i < 6; ++i) {
+                const float a = static_cast<float>(i) * 1.1f, lean = i ? 0.55f : 0;
+                s.with({1, 1, 1, 0.1f, 0.12f, 0.35f, true}).put(move(spot(0.1f * std::cos(a), -0.05f, 0.1f * std::sin(a))) * turn_y(-a) * turn_z(-lean)).tube(0.055f, 0.075f, 0.2f + 0.03f * static_cast<float>(i % 3), 6);
+                s.put(s.at * move(spot(0, 0.2f + 0.03f * static_cast<float>(i % 3), 0))).tube(0.075f, 0.0f, 0.12f, 6);
+            }
+            s.with(kRock).put(move(spot(0, -0.02f, 0)) * scale(spot(0.26f, 0.14f, 0.24f))).stone(5, 2, 0.4f);
+            break;
+        case mast: mast_shape(s); break;
+        case sensor:
+            legs(s, 3, 0.5f, 1.3f, 1.5f, 0.05f);
+            s.with(kWhite).put(move(spot(0, 1.2f, 0))).tube(0.55f, 0.45f, 0.7f, 20);
+            s.with(kGlow).put(move(spot(0, 1.6f, 0))).tube(0.515f, 0.505f, 0.08f, 20, false);
+            s.with(kSteel).put({}).beam(spot(0, 1.9f, 0), spot(0, 3.2f, 0), 0.06f);
+            s.with(kWhite).put(move(spot(0, 3.2f, 0)) * turn_x(-0.6f)).dish(1.5f, 0.42f);
+            s.with(kSteel).put(move(spot(0, 3.2f, 0)) * turn_x(-0.6f)).beam(spot(0, 0, 0), spot(0, 0.95f, 0), 0.03f);
+            break;
+
+        case hab: hab_shape(s); break;
+        case airlock:
+            s.with(kWhite).put(move(spot(0, 1.6f, 0)) * turn_x(kPi / 2)).tube(1.15f, 1.15f, 8, 26);
+            for (int i = 0; i < 5; ++i) s.with(kSteel).put(move(spot(0, 1.6f, static_cast<float>(i) * 2)) * turn_x(kPi / 2)).ring(1.15f, 0.07f, 26, 6);
+            s.with(kGrey).put(move(spot(0, 0.25f, 4))).box(spot(0.7f, 0.25f, 3.4f), 0.05f);
+            break;
+        case solar:
+            s.with(kSteel).put({}).beam(spot(0, 0, 0), spot(0, 2.4f, 0), 0.09f);
+            s.with(kGrey).put({}).tube(0.55f, 0.4f, 0.2f, 16);
+            // Turned to face the sun, which hardly moves here.
+            solar_wing(s, move(spot(0, 2.6f, 0)) * turn_y(-world::kSunAzimuth) * turn_z(-(kPi / 2 - world::kSunElevation)), 5, 9, 0.6f);
+            break;
+        case greenhouse: greenhouse_shape(s); break;
+        case tower:
+            for (const float x : {-1.0f, 1.0f})
+                for (const float z : {-1.0f, 1.0f}) s.with(kSteel).put({}).beam(spot(x * 1.3f, 0, z * 1.3f), spot(x * 0.4f, 17, z * 0.4f), 0.08f);
+            for (int k = 0; k < 8; ++k) {
+                const float y = static_cast<float>(k) * 2.1f, r = mix(1.3f, 0.4f, y / 17), q = mix(1.3f, 0.4f, (y + 2.1f) / 17);
+                for (int i = 0; i < 4; ++i) {
+                    s.put(turn_y(static_cast<float>(i) * kPi / 2)).beam(spot(-r, y, r), spot(q, y + 2.1f, q), 0.035f, 6);
+                    s.beam(spot(-q, y + 2.1f, q), spot(q, y + 2.1f, q), 0.035f, 6);
+                }
+            }
+            s.with(kWhite).put(move(spot(0, 17.4f, 0)) * turn_x(-0.8f)).dish(2.6f, 0.75f, 36);
+            s.with(kSteel).put(move(spot(0, 17.4f, 0)) * turn_x(-0.8f)).beam(spot(0, 0, 0), spot(0, 1.7f, 0), 0.05f);
+            s.with(kRed).put(move(spot(0, 17.2f, 0))).ball(spot(0.22f, 0.22f, 0.22f), 12);
+            break;
+        case tank:
+            for (const float x : {-1.7f, 1.7f}) {
+                s.with(kWhite).put(move(spot(x, 2.3f, 0))).ball(spot(1.45f, 1.45f, 1.45f), 28);
+                s.with(kStripe).put(move(spot(x, 2.3f, 0))).ring(1.45f, 0.05f, 36, 6);
+                for (int i = 0; i < 4; ++i) {
+                    const float a = static_cast<float>(i) * kPi / 2 + kPi / 4;
+                    s.with(kSteel).put({}).beam(spot(x + 1.2f * std::cos(a), 0, 1.2f * std::sin(a)), spot(x + 1.05f * std::cos(a), 2.0f, 1.05f * std::sin(a)), 0.06f);
+                }
+            }
+            s.with(kGrey).put({}).beam(spot(-1.7f, 0.9f, 0), spot(1.7f, 0.9f, 0), 0.1f);
+            break;
+        case pad:
+            s.with(kGrey).put({}).tube(9.2f, 9, 0.12f, 48);
+            s.with({0.28f, 0.29f, 0.32f, 0, 0.8f}).put(move(spot(0, 0.12f, 0))).tube(8.6f, 8.6f, 0.02f, 48);
+            s.with(kWarm).put(move(spot(0, 0.15f, 0))).ring(8.0f, 0.03f, 64, 6);
+            s.put(move(spot(0, 0.15f, 0))).ring(3.0f, 0.02f, 48, 6);
+            for (int i = 0; i < 12; ++i) {
+                const float a = static_cast<float>(i) * kPi / 6;
+                s.with(kBlue).put(move(spot(8.9f * std::cos(a), 0.2f, 8.9f * std::sin(a)))).ball(spot(0.09f, 0.09f, 0.09f), 8);
+            }
+            break;
+        case garage:
+            for (int k = 0; k <= 5; ++k)
+                for (int n = 0; n < 12; ++n) {
+                    const auto on = [&](int i) { const float a = static_cast<float>(i) * kPi / 12; return spot(4 * std::cos(a), 3.4f * std::sin(a), static_cast<float>(k) * 1.6f - 4); };
+                    s.with(kSteel).put({}).beam(on(n), on(n + 1), 0.09f, 6);
+                    if (k == 5) continue;
+                    const Vec3 a = on(n), b = on(n + 1), c = (a + b) * 0.5f;
+                    s.with(n % 4 == 1 ? kStripe : kWhite).put(move(c + spot(0, 0, 0.8f)) * turn_z(std::atan2(b.y - a.y, b.x - a.x))).box(spot(length(b - a) / 2, 0.03f, 0.78f), 0.01f);
+                }
+            break;
+        case observatory:
+            s.with(kWhite).put({}).tube(2.6f, 2.5f, 2.6f, 32);
+            s.with(kSteel).put(move(spot(0, 2.6f, 0))).ring(2.55f, 0.1f, 40, 6);
+            s.with(kWhite).put(move(spot(0, 2.6f, 0))).ball(spot(2.5f, 2.5f, 2.5f), 32);
+            s.with(kDark).put(move(spot(0, 2.6f, 0)) * turn_x(-0.75f)).box(spot(0.5f, 2.54f, 0.9f), 0.05f);
+            s.with(kSteel).put(move(spot(0, 2.8f, 0)) * turn_x(-0.75f)).tube(0.42f, 0.46f, 3.1f, 20);
+            s.with(kCell).put(move(spot(0, 2.8f, 0)) * turn_x(-0.75f) * move(spot(0, 3.1f, 0))).tube(0.4f, 0.4f, 0.02f, 20);
+            porthole(s, turn_y(2.4f) * move(spot(0, 1.4f, 2.56f)), 0.35f);
+            break;
+        case lamp_post:
+            s.with(kSteel).put({}).beam(spot(0, 0, 0), spot(0, 2.6f, 0), 0.04f);
+            s.with(kGrey).put({}).tube(0.2f, 0.12f, 0.12f, 12);
+            s.with(kWarm).put(move(spot(0, 2.65f, 0))).ball(spot(0.13f, 0.09f, 0.13f), 14);
+            break;
+
+        case flag: flag_shape(s); break;
+        case gun:  // held at the origin, pointing down along -y like the arm
+            s.with(kDark).put(move(spot(0, -0.16f, 0))).box(spot(0.045f, 0.2f, 0.07f), 0.02f);
+            s.with(kSteel).put(move(spot(0, -0.62f, -0.01f))).tube(0.026f, 0.034f, 0.32f, 12);
+            s.with(kStripe).put(move(spot(0, -0.22f, -0.075f))).box(spot(0.028f, 0.11f, 0.012f), 0.006f);
+            s.with(kGlow).put(move(spot(0, -0.63f, -0.01f))).ring(0.03f, 0.012f, 14, 6);
+            break;
+        case bolt: s.with({1, 1, 1, 0, 1, 1, true}).put({}).tube(1, 1, 1, 6); break;
+        case stalker: stalker_shape(s); break;
+        case stalker_leg:  // out along x
+            s.with(kShell).put(turn_z(-kPi / 2)).tube(0.075f, 0.05f, 0.62f, 9);
+            s.with(kSkin).put(move(spot(0.62f, 0, 0))).ball(spot(0.07f, 0.07f, 0.07f), 10);
+            break;
+        case stalker_shin: s.with(kShell).put(turn_z(-kPi / 2)).tube(0.055f, 0.008f, 1.14f, 8); break;
+        case mite: mite_shape(s); break;
+        case nest: nest_shape(s); break;
+        case generator:
+            s.with(kGrey).put(move(spot(0, 0.1f, 0))).box(spot(0.75f, 0.1f, 0.55f), 0.04f);
+            s.with(kFoil).put(move(spot(0, 0.65f, 0))).box(spot(0.62f, 0.5f, 0.42f), 0.08f);
+            s.with(kSteel).put(move(spot(-0.9f, 0.95f, 0)) * turn_z(-kPi / 2)).tube(0.3f, 0.3f, 1.8f, 18);
+            s.with(kGlow).put(move(spot(0, 0.72f, 0.43f))).box(spot(0.4f, 0.12f, 0.012f), 0.006f);
+            for (const float x : {-0.7f, 0.7f}) s.put(move(spot(x, 0.95f, 0)) * turn_z(kPi / 2)).ring(0.31f, 0.03f, 20, 6);
+            break;
+        case drill:
+            legs(s, 4, 0.8f, 2.6f, 2.1f, 0.07f);
+            s.with(kWhite).put(move(spot(0, 2.2f, 0))).tube(0.85f, 0.7f, 1.1f, 20);
+            s.with(kStripe).put(move(spot(0, 2.6f, 0))).tube(0.86f, 0.82f, 0.22f, 20, false);
+            s.with(kSteel).put({}).beam(spot(0, -0.3f, 0), spot(0, 5.4f, 0), 0.13f, 12);
+            for (int i = 0; i < 26; ++i) s.put(turn_y(static_cast<float>(i) * 0.7f) * move(spot(0.16f, 0.1f + static_cast<float>(i) * 0.08f, 0)) * turn_x(0.5f)).box(spot(0.13f, 0.02f, 0.07f), 0.008f);
+            s.with(kGlow).put(move(spot(0, 5.5f, 0))).ball(spot(0.14f, 0.14f, 0.14f), 12);
+            s.with(kDark).put(move(spot(0, 1.15f, 1)) * turn_x(-0.4f)).box(spot(0.35f, 0.24f, 0.06f), 0.03f);
+            s.with(kGlow).put(move(spot(0, 1.16f, 1.065f)) * turn_x(-0.4f)).box(spot(0.28f, 0.17f, 0.01f), 0.006f);
+            break;
+        case terminal:
+            s.with(kGrey).put({}).tube(0.55f, 0.4f, 0.15f, 18);
+            s.with(kSteel).put(move(spot(0, 0.65f, 0))).box(spot(0.16f, 0.6f, 0.13f), 0.04f);
+            for (const float side : {0.0f, kPi}) {
+                s.with(kDark).put(turn_y(side) * move(spot(0, 1.45f, 0.1f)) * turn_x(-0.3f)).box(spot(0.6f, 0.38f, 0.06f), 0.03f);
+                s.with(kBlue).put(turn_y(side) * move(spot(0, 1.45f, 0.17f)) * turn_x(-0.3f)).box(spot(0.53f, 0.31f, 0.01f), 0.006f);
+            }
+            s.with(kSteel).put({}).beam(spot(0, 1.7f, 0), spot(0, 3, 0), 0.02f);
+            s.with(kGlow).put(move(spot(0, 3.05f, 0))).ball(spot(0.07f, 0.07f, 0.07f), 10);
+            break;
+        case pylon:
+            s.with(kGrey).put({}).tube(0.6f, 0.45f, 0.2f, 6);
+            s.with(kDark).put(move(spot(0, 0.2f, 0))).tube(0.32f, 0.2f, 2.6f, 6);
+            for (int i = 0; i < 5; ++i) s.with(kGlow).put(move(spot(0, 0.7f + 0.42f * static_cast<float>(i), 0))).ring(0.3f - 0.016f * static_cast<float>(i), 0.045f, 24, 6);
+            s.put(move(spot(0, 3, 0))).ball(spot(0.24f, 0.3f, 0.24f), 16);
+            break;
+        case cell:
+            s.with(kSteel).put({}).tube(0.2f, 0.2f, 0.07f, 16);
+            s.with(kGlow).put(move(spot(0, 0.07f, 0))).tube(0.16f, 0.16f, 0.4f, 16);
+            s.with(kSteel).put(move(spot(0, 0.47f, 0))).tube(0.2f, 0.17f, 0.08f, 16);
+            s.put(move(spot(0, 0.57f, 0)) * turn_x(kPi / 2)).ring(0.09f, 0.018f, 16, 6);
+            break;
+        case reactor:
+            s.with(kGrey).put({}).tube(2.3f, 2.1f, 0.3f, 32);
+            s.with(kWhite).put(move(spot(0, 0.3f, 0))).tube(1.2f, 0.95f, 1.2f, 28);
+            s.with(kGlow).put(move(spot(0, 1.5f, 0))).tube(0.55f, 0.55f, 1.7f, 24);
+            s.with(kWhite).put(move(spot(0, 3.2f, 0))).tube(0.95f, 0.7f, 0.5f, 28);
+            for (int i = 0; i < 4; ++i) {
+                const float a = static_cast<float>(i) * kPi / 2 + kPi / 4;
+                s.with(kSteel).put({}).beam(spot(1.6f * std::cos(a), 0.3f, 1.6f * std::sin(a)), spot(0.8f * std::cos(a), 3.3f, 0.8f * std::sin(a)), 0.07f);
+            }
+            for (const float y : {1.9f, 2.35f, 2.8f}) s.put(move(spot(0, y, 0))).ring(0.62f, 0.05f, 28, 6);
+            break;
+        case breaker:
+            s.with(kWhite).put({}).box(spot(0.7f, 0.8f, 0.3f), 0.08f);
+            s.with(kDark).put(move(spot(0, 0.1f, 0.3f))).box(spot(0.5f, 0.45f, 0.03f), 0.02f);
+            s.with(kGlow).put(move(spot(0, 0.32f, 0.34f))).box(spot(0.36f, 0.1f, 0.012f), 0.006f);
+            s.with(kRed).put(move(spot(0, -0.1f, 0.38f)) * turn_x(0.6f)).box(spot(0.07f, 0.24f, 0.05f), 0.02f);
+            s.with(kGlow).put(move(spot(0, 0.95f, 0))).ball(spot(0.14f, 0.14f, 0.14f), 12);
+            break;
+        case crate:
+            s.with(kFoil).put({}).box(spot(0.55f, 0.45f, 0.45f), 0.06f);
+            for (const float x : {-0.34f, 0.34f}) s.with(kSteel).put(move(spot(x, 0, 0))).box(spot(0.05f, 0.48f, 0.48f), 0.02f);
+            s.with(kGlow).put({}).box(spot(0.57f, 0.07f, 0.2f), 0.02f);
+            break;
+        case rocket: rocket_shape(s); break;
+        case station: station_shape(s); break;
+        case station_ring:  // turns about z
+            s.with(kWhite).put(turn_x(kPi / 2)).ring(20, 1.7f, 72, 16);
+            s.with(kStripe).put(turn_x(kPi / 2)).ring(21.35f, 0.45f, 72, 8);
+            for (int i = 0; i < 24; ++i) porthole(s, turn_z(static_cast<float>(i) * kPi / 12) * move(spot(0, 20, 1.68f)), 0.5f);
+            for (int i = 0; i < 4; ++i) s.with(kWhite).put(turn_z(static_cast<float>(i) * kPi / 2)).tube(0.6f, 0.6f, 19, 16);
+            break;
+
+        case lander: lander_shape(s); break;
+        case probe:
+            s.with(kFoil).put(move(spot(0, 0.5f, 0)) * turn_z(0.6f) * turn_x(0.3f)).box(spot(0.8f, 0.7f, 0.8f), 0.08f);
+            solar_wing(s, move(spot(2.6f, 0.35f, 0.5f)) * turn_z(0.2f) * turn_y(0.4f), 5, 3, 0.55f);
+            solar_wing(s, move(spot(-3.4f, 0.14f, -1.6f)) * turn_z(-0.06f) * turn_y(1.1f), 5, 3, 0.55f);
+            s.with(kWhite).put(move(spot(1.2f, 0.4f, 3.4f)) * turn_x(2.3f)).dish(1.1f, 0.35f);
+            for (int i = 0; i < 26; ++i) {
+                const auto r = [&](int k) { return world::unit(world::hash(i, k, 9)); };
+                const float a = r(1) * 6.28f, d = 2 + 9 * r(2) * r(2);
+                s.with(i % 3 ? kSteel : kFoil).put(move(spot(d * std::cos(a), 0.08f, d * std::sin(a))) * turn_y(r(3) * 6) * turn_x(r(4))).box(spot(0.1f + 0.2f * r(5), 0.015f, 0.08f + 0.15f * r(6)), 0.005f);
+            }
+            break;
+        case monolith: s.with({0.05f, 0.05f, 0.06f, 0.3f, 0.12f}).put(move(spot(0, 4.3f, 0))).box(spot(2.0f, 4.5f, 0.5f), 0.01f); break;
+        case crystals:
+            for (int i = 0; i < 40; ++i) {
+                const auto r = [&](int k) { return world::unit(world::hash(i, k, 15)); };
+                const float a = r(1) * 6.28f, d = 9 * std::sqrt(r(2)), tall = (1 - d / 12) * (1.2f + 4.5f * r(3)), wide = 0.12f + tall * 0.085f;
+                s.with({0.35f + 0.3f * r(6), 0.85f, 1, 0.1f, 0.08f, 0.16f + 0.2f * r(7)}).put(move(spot(d * std::cos(a), -0.3f, d * std::sin(a))) * turn_y(-a) * turn_z(-0.5f * r(4) * d / 9) * turn_x((r(5) - 0.5f) * 0.4f));
+                s.tube(wide * 0.8f, wide, tall, 6);
+                s.put(s.at * move(spot(0, tall, 0))).tube(wide, 0, wide * 2.2f, 6);
+            }
+            break;
+        case wreck: rover_shape(s, true); break;
+        case old_dish:
+            legs(s, 6, 1.8f, 5, 4.4f, 0.13f);
+            s.with(kGrey).put(move(spot(0, 4.6f, 0))).tube(1.9f, 1.5f, 1.3f, 24);
+            s.with({0.7f, 0.69f, 0.66f, 0.1f, 0.7f}).put(move(spot(0, 6.4f, 0)) * turn_x(-1.05f)).dish(8, 2.3f, 48);
+            for (int i = 0; i < 3; ++i) {
+                const float a = static_cast<float>(i) * 2 * kPi / 3;
+                s.with(kSteel).put(move(spot(0, 6.4f, 0)) * turn_x(-1.05f)).beam(spot(6 * std::cos(a), 1.3f, 6 * std::sin(a)), spot(0, 5.5f, 0), 0.07f);
+            }
+            s.with(kGrey).put(move(spot(0, 6.4f, 0)) * turn_x(-1.05f) * move(spot(0, 5.3f, 0))).tube(0.4f, 0.3f, 0.6f, 14);
+            break;
+        case arch:
+            for (int i = 0; i <= 14; ++i) {
+                const float a = static_cast<float>(i) * kPi / 14, r = world::unit(world::hash(i, 0, 21));
+                const float w = 2.3f - 0.9f * std::sin(a) + 0.7f * r;
+                s.with(kRock).put(move(spot(8.5f * std::cos(a), 9 * std::sin(a) - 0.8f, (r - 0.5f) * 1.2f)) * turn_z(a) * scale(spot(w, w * 1.15f, w * 1.1f))).stone(200 + static_cast<unsigned>(i), 3, 0.4f);
+            }
+            break;
+        case columns:
+            for (int i = -6; i <= 6; ++i)
+                for (int j = -6; j <= 6; ++j) {
+                    const float x = (static_cast<float>(i) + 0.5f * static_cast<float>(j & 1)) * 1.74f, z = static_cast<float>(j) * 1.5f, r = world::unit(world::hash(i, j, 31));
+                    const float d = std::hypot(x, z);
+                    if (d > 10.5f) continue;
+                    s.with(kRock).put(move(spot(x, -1, z)) * turn_y(kPi / 6)).tube(0.98f, 0.96f, 1.2f + (1 - d / 12) * (4 + 5 * r), 6);
+                }
+            break;
+        case mirror:
+            for (int i = 0; i < 22; ++i) {
+                const auto r = [&](int k) { return world::unit(world::hash(i, k, 41)); };
+                const float a = static_cast<float>(i) * 2.4f, d = 3.2f * std::sqrt(static_cast<float>(i) + 1);
+                s.with(kDark).put({}).beam(spot(d * std::cos(a), -0.3f, d * std::sin(a)), spot(d * std::cos(a), 1.2f, d * std::sin(a)), 0.05f);
+                s.with({0.95f, 0.96f, 1, 1, 0.03f}).put(move(spot(d * std::cos(a), 1.7f, d * std::sin(a))) * turn_y(r(1) * 6.28f) * turn_x(0.25f + 0.5f * r(2))).box(spot(0.85f, 0.85f, 0.04f), 0.02f);
+            }
+            break;
+        case buried:
+            s.with(kWhite).put(move(spot(0, -1.1f, 0)) * turn_z(0.13f)).ball(spot(5, 3, 5), 36);
+            s.with(kSteel).put(move(spot(0, 0.2f, 0)) * turn_z(0.13f)).ring(4.75f, 0.09f, 40, 6);
+            s.with(kWhite).put(move(spot(0, 0.5f, 3.6f)) * turn_x(kPi / 2 + 0.12f)).tube(1.2f, 1.2f, 2.8f, 24);
+            s.with(kDark).put(move(spot(0, 0.18f, 6.38f)) * turn_x(0.12f)).box(spot(0.6f, 0.85f, 0.05f), 0.04f);
+            s.with(kWarm).put(move(spot(0, 0.6f, 6.45f)) * turn_x(0.12f)).box(spot(0.2f, 0.12f, 0.01f), 0.01f);
+            for (int i = 0; i < 9; ++i) {
+                const float a = static_cast<float>(i) * 0.7f + 2.2f, r = world::unit(world::hash(i, 0, 51));
+                s.with(kRock).put(move(spot(5.2f * std::cos(a), -0.2f, 5.2f * std::sin(a))) * scale(spot(1.2f + r, 0.8f + 0.7f * r, 1.2f + r))).stone(300 + static_cast<unsigned>(i), 2, 0.4f);
+            }
+            break;
+        case lookout:
+            legs(s, 6, 2.2f, 1.6f, 2.6f, 0.08f);
+            s.with(kGrey).put(move(spot(0, 1.6f, 0))).tube(3.4f, 3.4f, 0.15f, 36);
+            for (int i = 0; i < 24; ++i) {
+                const float a = static_cast<float>(i) * kPi / 12, b = a + kPi / 12;
+                if (i == 5 || i == 6) continue;
+                s.with(kSteel).put({}).beam(spot(3.2f * std::cos(a), 1.7f, 3.2f * std::sin(a)), spot(3.2f * std::cos(a), 2.7f, 3.2f * std::sin(a)), 0.03f, 6);
+                s.beam(spot(3.2f * std::cos(a), 2.7f, 3.2f * std::sin(a)), spot(3.2f * std::cos(b), 2.7f, 3.2f * std::sin(b)), 0.03f, 6);
+            }
+            s.beam(spot(0, 1.7f, 0), spot(0, 2.9f, 0), 0.06f);
+            s.with(kFoil).put(move(spot(0, 3, 0.35f)) * turn_x(-1.3f)).tube(0.13f, 0.17f, 0.9f, 16);
+            s.with(kWarm).put({});
+            for (int i = 0; i < 6; ++i) s.put(move(spot(3.2f * std::cos(static_cast<float>(i) * kPi / 3), 2.8f, 3.2f * std::sin(static_cast<float>(i) * kPi / 3)))).ball(spot(0.07f, 0.07f, 0.07f), 8);
+            break;
+        case giant: s.with(kRock).put(move(spot(0, 6, 0)) * scale(spot(12, 13, 10))).stone(77, 5, 0.42f); break;
+        case count: break;
+    }
+    return s;
+}
+
+}  // namespace model

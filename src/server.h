@@ -6,7 +6,10 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <variant>
 
 using RequestHeader = boost::beast::http::request_header<>;
@@ -23,10 +26,27 @@ struct Upload {
     std::function<Response()> finish;  // called once the whole body is in the file
 };
 
+// One open WebSocket. Can be used from any thread, also after the visitor has gone.
+class Socket {
+public:
+    virtual ~Socket() = default;
+    virtual void send(std::shared_ptr<const std::string> message) = 0;
+    virtual void close() = 0;  // once everything before it is sent
+    virtual std::size_t waiting() const = 0;  // bytes not sent yet
+};
+
+// What happens on a WebSocket, called one at a time and in this order.
+struct SocketEvents {
+    std::function<void(std::shared_ptr<Socket>)> opened;
+    std::function<void(std::string)> message;
+    std::function<void()> closed;  // only if it was opened
+};
+
 // All of these are called from several threads at once.
 struct Handlers {
     std::function<Reply(const Request&)> handle;
     std::function<std::variant<Response, Upload>(const RequestHeader&)> upload;  // PUT requests
+    std::function<std::variant<Response, SocketEvents>(const RequestHeader&)> socket;  // WebSocket requests
     std::function<void(const RequestHeader&, ResponseHeader&)> add_headers;      // to every reply
 };
 

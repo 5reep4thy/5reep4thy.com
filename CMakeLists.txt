@@ -49,11 +49,13 @@ add_executable(${PROJECT_NAME}
   src/files_api.cpp
   src/releases.cpp
   src/photos_api.cpp
+  src/moon.cpp
   src/api.cpp
   src/store.cpp
   src/crypto.cpp
   src/boost_json.cpp)
 target_include_directories(${PROJECT_NAME} SYSTEM PRIVATE ${BOOST_HEADERS} ${BOOST_EXTRA_HEADERS})
+target_include_directories(${PROJECT_NAME} PRIVATE game/shared)
 target_link_libraries(${PROJECT_NAME} PRIVATE OpenSSL::SSL OpenSSL::Crypto ${SQLITE_TARGET} Threads::Threads)
 # How much of a download is read from disk at a time; the default is 4096.
 target_compile_definitions(${PROJECT_NAME} PRIVATE BOOST_BEAST_FILE_BUFFER_SIZE=65536)

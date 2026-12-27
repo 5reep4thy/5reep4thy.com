@@ -1,0 +1,296 @@
+#pragma once
+
+// Positions reach the shaders relative to the camera, so that they stay exact far from the base.
+namespace shaders {
+
+inline constexpr const char* kStart = R"(#version 300 es
+precision highp float; precision highp int; precision highp sampler2DArrayShadow;
+)";
+
+// Sunlight, its shadows, and the lamps. The near shadows come from three shadow maps; the
+// long ones of hills from a map of how high the shadow reaches at each place.
+inline constexpr const char* kLight = R"(
+uniform vec3 sun, camera, earth;
+uniform mat4 cascade[3]; uniform vec3 cascadeEnd, cascadeTexel;
+uniform sampler2DArrayShadow shadows; uniform sampler2D farShadow; uniform float worldSize;
+uniform int lamps; uniform vec3 lampAt[6], lampTo[6]; uniform vec2 lampShape[6];
+float hash2(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+float sunlight(vec3 at, vec3 normal) {
+  vec3 world = at + camera;
+  float reach = texture(farShadow, world.xz / worldSize + 0.5).r;
+  float light = smoothstep(-1.6, 1.2, world.y - reach);
+  float d = length(at);
+  if (light <= 0.0 || d >= cascadeEnd.z) return light;
+  int c = d < cascadeEnd.x ? 0 : d < cascadeEnd.y ? 1 : 2;
+  vec3 p = (cascade[c] * vec4(at + normal * cascadeTexel[c] * 2.2, 1.0)).xyz * 0.5 + 0.5;
+  float texel = 1.0 / float(textureSize(shadows, 0).x), sum = 0.0;
+  float a = hash2(gl_FragCoord.xy) * 6.2832; mat2 turn = mat2(cos(a), sin(a), -sin(a), cos(a)) * texel * 1.6;
+  for (int i = 0; i < 4; i++) {
+    vec2 o = turn * vec2(i < 2 ? -0.7 : 0.7, (i & 1) == 0 ? -0.7 : 0.7);
+    sum += texture(shadows, vec4(p.xy + o, float(c), p.z - 0.0006));
+  }
+  float near = sum * 0.25;
+  return light * mix(near, 1.0, smoothstep(0.85, 1.0, d / cascadeEnd.z));
+}
+vec3 lamplight(vec3 at, vec3 normal) {
+  vec3 sum = vec3(0.0);
+  for (int i = 0; i < lamps; i++) {
+    vec3 to = lampAt[i] - at; float d = length(to); to /= d;
+    float cone = smoothstep(lampShape[i].x, mix(lampShape[i].x, 1.0, 0.6), dot(-to, lampTo[i]));
+    sum += vec3(1.0, 0.93, 0.8) * lampShape[i].y * cone * (0.25 + 0.75 * max(dot(normal, to), 0.0)) * step(0.0, dot(normal, to) + 0.1) / (1.0 + d * d * 0.02);
+  }
+  return sum;
+}
+// Moon dust is brightest seen with the sun behind you, and hardly darkens towards the edge.
+vec3 dust(vec3 albedo, vec3 normal, vec3 view, float light, vec3 at) {
+  float up = max(dot(normal, sun), 0.0), out_ = max(dot(normal, view), 0.0);
+  float g = acos(clamp(dot(view, sun), -1.0, 1.0));
+  float phase = 0.72 + 0.55 * exp(-g * 2.2) + 0.5 * exp(-g * 14.0);
+  float lit = mix(up, 1.6 * up / (up + out_ + 0.12), 0.45) * phase * light;
+  vec3 fill = vec3(0.045, 0.056, 0.08) * (0.55 + 0.45 * max(dot(normal, earth), 0.0)) + vec3(0.02, 0.018, 0.016) * (0.5 - 0.5 * normal.y);
+  return albedo * (vec3(4.5, 4.33, 4.08) * lit + fill * 2.2 + lamplight(at, normal));
+}
+)";
+
+inline constexpr const char* kTerrainVertex = R"(
+layout(location=0) in vec3 grid; layout(location=1) in vec2 heights; layout(location=2) in vec4 shape;
+uniform mat4 view; uniform vec3 origin; uniform vec2 morph; uniform float spacing, bend;
+out vec3 vAt; out vec4 vShape;
+void main() {
+  vec3 at = origin + vec3(grid.x * spacing, heights.x, grid.z * spacing);
+  float t = clamp((length(at) - morph.x) / (morph.y - morph.x), 0.0, 1.0);
+  at.y = origin.y + mix(heights.x, heights.y, t) - grid.y * spacing * 3.0;
+  vAt = at; vShape = shape;
+  // Seen from high up the world is a ball, or its edge would show. Only the picture is bent.
+  at.y -= bend * dot(at.xz, at.xz);
+  gl_Position = view * vec4(at, 1.0);
+})";
+inline constexpr const char* kTerrainFragment = R"(
+in vec3 vAt; in vec4 vShape; out vec4 color;
+uniform sampler2D detail, tracks; uniform vec4 trackArea;
+mat2 spin(float a) { return mat2(cos(a), sin(a), -sin(a), cos(a)); }
+void main() {
+  vec2 world = vAt.xz + camera.xz; float d = length(vAt);
+  vec2 slope = vShape.xy; vec3 base = normalize(vec3(slope.x, sqrt(max(0.02, 1.0 - dot(slope, slope))), slope.y));
+  // The same tile at four sizes, each turned, so that no repeat shows.
+  vec2 s = vec2(0.0); float tone = 0.0, w;
+  w = 1.0 - smoothstep(6.0, 30.0, d);
+  if (w > 0.0) { vec4 t = texture(detail, world / 1.9); s += (t.xy - 0.5) * 1.1 * w; tone += (t.w - 0.5) * w; }
+  w = 1.0 - smoothstep(40.0, 160.0, d);
+  if (w > 0.0) { mat2 r = spin(0.9); vec4 t = texture(detail, r * world / 7.7); s += (t.xy - 0.5) * r * 1.0 * w; tone += (t.w - 0.5) * 0.8 * w; }
+  { mat2 r = spin(2.2); vec4 t = texture(detail, r * world / 41.0); s += (t.xy - 0.5) * r * 0.7 * (1.0 - smoothstep(300.0, 1200.0, d)); tone += (t.w - 0.5) * 0.7; }
+  { mat2 r = spin(4.0); vec4 t = texture(detail, r * world / 330.0); s += (t.xy - 0.5) * r * 0.4; tone += (t.w - 0.5) * 0.6; }
+  float pressed = 0.0;
+  vec2 fromTracks = abs(world - trackArea.xy);
+  if (max(fromTracks.x, fromTracks.y) < trackArea.z * 0.47) {
+    vec2 uv = world / trackArea.z; float e = trackArea.w;
+    float here = texture(tracks, uv).r;
+    vec2 g = vec2(texture(tracks, uv + vec2(e, 0)).r - texture(tracks, uv - vec2(e, 0)).r, texture(tracks, uv + vec2(0, e)).r - texture(tracks, uv - vec2(0, e)).r);
+    float fade = 1.0 - smoothstep(12.0, 23.0, d);
+    s = s * (1.0 - 0.6 * here * fade) + g * 1.5 * fade; pressed = here * fade;
+  }
+  vec3 normal = normalize(base + vec3(s.x, 0.0, s.y));
+  float light = sunlight(vAt, base) * smoothstep(-0.03, 0.06, dot(base, sun));
+  float bright = vShape.z * 2.0 - 1.0;
+  vec3 albedo = mix(vec3(0.115, 0.113, 0.112), vec3(0.235, 0.226, 0.212), clamp(0.5 + 0.42 * bright + 0.35 * tone, 0.0, 1.0));
+  albedo *= 1.0 - 0.32 * pressed;
+  color = vec4(dust(albedo, normal, -vAt / d, light, vAt), 1.0);
+})";
+
+inline constexpr const char* kThingVertex = R"(
+layout(location=0) in vec3 position; layout(location=1) in vec3 normal; layout(location=2) in vec4 paint; layout(location=3) in vec4 matter;
+layout(location=4) in vec4 row0; layout(location=5) in vec4 row1; layout(location=6) in vec4 row2; layout(location=7) in vec4 tint;
+uniform mat4 view; uniform float bend;
+out vec3 vAt, vNormal, vPaint; out vec4 vMatter; out float vGlow;
+void main() {
+  vec4 p = vec4(position, 1.0);
+  vAt = vec3(dot(row0, p), dot(row1, p), dot(row2, p));
+  // Good for uneven scaling as well.
+  vec3 size = vec3(dot(vec3(row0.x, row1.x, row2.x), vec3(row0.x, row1.x, row2.x)), dot(vec3(row0.y, row1.y, row2.y), vec3(row0.y, row1.y, row2.y)), dot(vec3(row0.z, row1.z, row2.z), vec3(row0.z, row1.z, row2.z)));
+  vec3 n = normal / size;
+  vNormal = vec3(dot(row0.xyz, n), dot(row1.xyz, n), dot(row2.xyz, n));
+  vPaint = paint.rgb * paint.rgb * mix(vec3(1.0), tint.rgb, matter.z);
+  vGlow = paint.a * tint.a; vMatter = matter;
+  gl_Position = view * vec4(vAt - vec3(0.0, bend * dot(vAt.xz, vAt.xz), 0.0), 1.0);
+})";
+inline constexpr const char* kThingFragment = R"(
+in vec3 vAt, vNormal, vPaint; in vec4 vMatter; in float vGlow; out vec4 color;
+uniform sampler2D detail;
+void main() {
+  float d = length(vAt); vec3 normal = normalize(vNormal), view = -vAt / d;
+  if (dot(normal, view) < -0.2) normal = -normal;  // the inside of something open
+  float light = sunlight(vAt, normal);
+  if (vMatter.w > 0.5) {  // rock
+    vec3 world = vAt + camera, blend = abs(normal); blend /= blend.x + blend.y + blend.z;
+    vec4 t = texture(detail, world.zy / 1.7) * blend.x + texture(detail, world.xz / 1.7) * blend.y + texture(detail, world.xy / 1.7) * blend.z;
+    vec3 n = normalize(normal + (vec3(t.x, t.z, t.y) - 0.5) * 0.9);
+    color = vec4(dust(vPaint * (0.75 + 0.6 * t.w), n, view, light, vAt) + vPaint * vGlow * 6.0, 1.0);
+    return;
+  }
+  float metal = vMatter.x, rough = max(vMatter.y, 0.06);
+  float up = max(dot(normal, sun), 0.0), nv = max(dot(normal, view), 0.02);
+  vec3 f0 = mix(vec3(0.04), vPaint, metal), h = normalize(view + sun);
+  float a = rough * rough, a2 = a * a, nh = max(dot(normal, h), 0.0), q = nh * nh * (a2 - 1.0) + 1.0;
+  vec3 fresnel = f0 + (1.0 - f0) * pow(1.0 - max(dot(view, h), 0.0), 5.0);
+  float k = a * 0.5, shape = a2 / (3.1416 * q * q) * 0.25 / ((up * (1.0 - k) + k) * (nv * (1.0 - k) + k));
+  // What a shiny surface mirrors here: bright ground, black sky and the Earth.
+  vec3 r = reflect(-view, normal), edge = f0 + (max(vec3(1.0 - rough), f0) - f0) * pow(1.0 - nv, 5.0);
+  float down = smoothstep(0.05 + rough * 0.6, -0.12 - rough * 0.6, r.y);
+  vec3 mirror = vec3(0.52, 0.5, 0.47) * down * (0.75 + 0.35 * dot(r.xz, sun.xz)) + vec3(0.25, 0.4, 0.8) * smoothstep(0.985, 0.995, dot(r, earth)) * (1.0 - rough);
+  vec3 bounce = vec3(0.21, 0.2, 0.19) * (0.5 - 0.5 * normal.y) + vec3(0.05, 0.062, 0.088);
+  vec3 lit = vPaint * (1.0 - metal) * (vec3(2.75, 2.66, 2.52) * up * light + bounce + lamplight(vAt, normal))
+    + fresnel * min(shape, 40.0) * up * light * 5.0 + mirror * edge;
+  color = vec4(min(lit, vec3(40.0)) + vPaint * vGlow * 6.0, 1.0);
+})";
+inline constexpr const char* kNothing = "void main() {}";
+
+// Footprints and wheel marks, pressed into a map of the ground around the player.
+inline constexpr const char* kStampVertex = R"(
+layout(location=0) in vec4 mark; layout(location=1) in float kind;
+uniform vec4 area; uniform vec2 shift; out vec2 vUv; flat out float vKind;
+void main() {
+  vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0 - 1.0;
+  vec2 size = kind < 0.5 ? vec2(0.085, 0.17) : vec2(0.13, mark.w);
+  float c = cos(mark.z), s = sin(mark.z); vec2 p = corner * size;
+  vec2 at = mark.xy + vec2(c * p.x + s * p.y, -s * p.x + c * p.y);
+  vUv = vec2(corner.x, corner.y * (kind < 0.5 ? 1.0 : mark.w / 0.13)); vKind = kind;
+  vec2 local = fract(mark.xy / area.z) + (at - mark.xy) / area.z + shift;
+  gl_Position = vec4(local * 2.0 - 1.0, 0.0, 1.0);
+})";
+inline constexpr const char* kStampFragment = R"(
+in vec2 vUv; flat in float vKind; out vec4 color;
+void main() {
+  float v;
+  if (vKind < 0.5) {
+    vec2 p = vUv; float waist = mix(0.72, 0.98, smoothstep(-0.2, 0.6, abs(p.y + 0.1)));
+    float edge = 1.0 - smoothstep(0.8, 0.98, length(vec2(p.x / waist, max(abs(p.y) - 0.35, 0.0) / 0.65)));
+    v = edge * (0.62 + 0.38 * step(0.0, sin(p.y * 24.0)));
+  } else {
+    v = (1.0 - smoothstep(0.7, 1.0, abs(vUv.x))) * (0.5 + 0.35 * step(0.0, sin((vUv.y + abs(vUv.x) * 0.6) * 9.0)));
+  }
+  color = vec4(v);
+})";
+
+inline constexpr const char* kPuffVertex = R"(
+layout(location=0) in vec4 at; layout(location=1) in vec4 look;
+uniform mat4 view; uniform float pixels; out vec4 vLook; out float vLight;
+void main() {
+  gl_Position = view * vec4(at.xyz, 1.0);
+  gl_PointSize = clamp(at.w * pixels / gl_Position.w, 1.0, 180.0);
+  vLook = look;
+})";
+inline constexpr const char* kPuffFragment = R"(
+in vec4 vLook; out vec4 color;
+void main() {
+  float d = length(gl_PointCoord - 0.5) * 2.0;
+  float a = (1.0 - smoothstep(0.1, 1.0, d)) * vLook.a;
+  color = vec4(vLook.rgb * a, a);
+})";
+
+// A column of light over a place to go.
+inline constexpr const char* kBeamVertex = R"(
+uniform mat4 view; uniform vec3 at; uniform vec2 size; out vec2 vUv;
+void main() {
+  vUv = vec2(gl_VertexID & 1, gl_VertexID >> 1);
+  vec3 side = normalize(vec3(at.z, 0.0, -at.x) + vec3(1e-5));
+  gl_Position = view * vec4(at + side * (vUv.x - 0.5) * size.x + vec3(0.0, vUv.y * size.y, 0.0), 1.0);
+})";
+inline constexpr const char* kBeamFragment = R"(
+in vec2 vUv; uniform vec4 glow; out vec4 color;
+void main() {
+  float x = abs(vUv.x - 0.5) * 2.0;
+  float a = (exp(-x * x * 7.0) * 0.45 + exp(-x * x * 160.0)) * pow(clamp(1.0 - vUv.y, 0.0, 1.0), 1.6) * (1.0 - smoothstep(0.85, 1.0, x));
+  color = vec4(glow.rgb * a * glow.a, 0.0);
+})";
+
+inline constexpr const char* kSkyVertex = R"(
+out vec2 vNdc;
+void main() { vNdc = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0); gl_Position = vec4(vNdc, 1.0, 1.0); })";
+inline constexpr const char* kSkyFragment = R"(
+in vec2 vNdc; out vec4 color;
+uniform vec3 right, up, ahead, sun, earth; uniform vec2 slope; uniform float time;
+float hash(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+float noise(vec3 x) {
+  vec3 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(hash(i), hash(i + vec3(1,0,0)), f.x), mix(hash(i + vec3(0,1,0)), hash(i + vec3(1,1,0)), f.x), f.y),
+             mix(mix(hash(i + vec3(0,0,1)), hash(i + vec3(1,0,1)), f.x), mix(hash(i + vec3(0,1,1)), hash(i + vec3(1,1,1)), f.x), f.y), f.z);
+}
+float fbm(vec3 p) { float s = 0.0, a = 0.5; for (int i = 0; i < 5; i++) { s += a * noise(p); p = p * 2.03 + 7.1; a *= 0.5; } return s; }
+void main() {
+  vec3 d = normalize(ahead + right * vNdc.x * slope.x + up * vNdc.y * slope.y);
+  vec3 c = vec3(0.0);
+  float b = dot(d, normalize(vec3(0.45, 0.35, -0.82)));
+  float cloud = noise(d * 7.0) * 0.5 + noise(d * 15.0) * 0.3 + noise(d * 33.0) * 0.2;
+  float band = exp(-b * b / 0.028) * (0.25 + 1.1 * cloud), lane = exp(-b * b / 0.002) * smoothstep(0.4, 0.65, cloud);
+  c += mix(vec3(0.018, 0.022, 0.036), vec3(0.04, 0.032, 0.026), 0.5 + 0.5 * d.x) * band * (1.0 - 0.75 * lane);
+  float s = dot(d, sun), off = acos(min(s, 1.0));
+  c += vec3(1.0, 0.95, 0.86) * (70.0 * (1.0 - smoothstep(0.0075, 0.0095, off)) + 0.9 * exp(-off * 55.0) + 0.07 * exp(-off * 9.0));
+  const float R = 0.052;
+  float e = dot(d, earth), miss = sqrt(max(0.0, 1.0 - e * e));
+  if (e > 0.0 && miss < R * 1.12) {
+    vec3 ex = normalize(cross(vec3(0.3, 1.0, 0.0), earth)), ey = cross(earth, ex);
+    vec2 p = vec2(dot(d, ex), dot(d, ey)) / R; float r2 = dot(p, p);
+    if (r2 < 1.0) {
+      vec3 n = p.x * ex + p.y * ey - sqrt(1.0 - r2) * earth;
+      float a = time * 0.004; vec3 q = vec3(p.x, p.y, sqrt(1.0 - r2)); q.xz = mat2(cos(a), sin(a), -sin(a), cos(a)) * q.xz;
+      float land = smoothstep(0.5, 0.54, fbm(q * 1.9 + 3.0)), dry = fbm(q * 4.0 + 9.0);
+      vec3 ground = mix(vec3(0.012, 0.045, 0.14), mix(vec3(0.05, 0.11, 0.035), vec3(0.32, 0.23, 0.12), smoothstep(0.4, 0.6, dry)), land);
+      ground = mix(ground, vec3(0.75), smoothstep(0.8, 0.9, abs(q.y) + dry * 0.12));
+      float clouds = smoothstep(0.48, 0.72, fbm(q * vec3(2.6, 4.4, 2.6) + fbm(q * 3.0) * 1.6 + a));
+      float day = dot(n, sun), light = smoothstep(-0.12, 0.35, day);
+      vec3 lit = mix(ground, vec3(0.8), clouds) * light * 2.6;
+      lit += vec3(0.9, 0.8, 0.6) * pow(max(dot(reflect(-sun, n), -earth), 0.0), 30.0) * (1.0 - land) * (1.0 - clouds) * 0.9;
+      lit += vec3(0.16, 0.38, 1.0) * pow(1.0 - sqrt(1.0 - r2), 2.2) * light * 1.9;
+      c = lit + vec3(0.0015, 0.002, 0.004);
+    } else {
+      vec3 n = normalize(p.x * ex + p.y * ey);
+      c += vec3(0.16, 0.4, 1.0) * exp(-(sqrt(r2) - 1.0) * 34.0) * smoothstep(-0.25, 0.4, dot(n, sun)) * 0.9;
+    }
+  }
+  color = vec4(c, 1.0);
+})";
+inline constexpr const char* kStarVertex = R"(
+layout(location=0) in vec4 star; layout(location=1) in vec3 tint;
+uniform mat4 view; uniform vec3 earth; uniform float dpr; out vec3 vColor;
+void main() {
+  gl_Position = view * vec4(star.xyz * 100.0, 1.0); gl_Position.z = gl_Position.w * 0.99999;
+  gl_PointSize = dpr * (1.3 + 2.4 * smoothstep(0.4, 2.5, star.w));
+  vColor = tint * star.w * (dot(star.xyz, earth) > 0.99855 ? 0.0 : 1.0);
+})";
+inline constexpr const char* kStarFragment = R"(
+in vec3 vColor; out vec4 color;
+void main() { float d = length(gl_PointCoord - 0.5) * 2.0; color = vec4(vColor * exp(-d * d * 3.0), 0.0); })";
+
+inline constexpr const char* kDownFragment = R"(
+in vec2 vNdc; out vec4 color; uniform sampler2D source; uniform vec2 texel; uniform float first;
+vec3 take(vec2 uv) { vec3 c = min(texture(source, uv).rgb, vec3(24.0)); return first > 0.5 ? c * smoothstep(0.9, 2.4, max(c.r, max(c.g, c.b))) : c; }
+void main() {
+  vec2 uv = vNdc * 0.5 + 0.5;
+  color = vec4(take(uv) * 0.5 + (take(uv + texel) + take(uv - texel) + take(uv + vec2(texel.x, -texel.y)) + take(uv + vec2(-texel.x, texel.y))) * 0.125, 1.0);
+})";
+inline constexpr const char* kUpFragment = R"(
+in vec2 vNdc; out vec4 color; uniform sampler2D source; uniform vec2 texel; uniform float strength;
+void main() {
+  vec2 uv = vNdc * 0.5 + 0.5; vec3 c = texture(source, uv).rgb * 4.0;
+  for (int i = 0; i < 4; i++) {
+    float a = float(i) * 1.5708; vec2 o = vec2(cos(a), sin(a)) * texel;
+    c += texture(source, uv + o).rgb * 2.0 + texture(source, uv + mat2(0.707, 0.707, -0.707, 0.707) * o * 1.414).rgb;
+  }
+  color = vec4(c / 16.0 * strength, 1.0);
+})";
+inline constexpr const char* kFinalFragment = R"(
+in vec2 vNdc; out vec4 color; uniform sampler2D scene, bloom; uniform float faint, time, glow; uniform vec2 size;
+void main() {
+  vec2 uv = vNdc * 0.5 + 0.5;
+  vec3 c = texture(scene, uv).rgb + texture(bloom, uv).rgb * glow;
+  c *= 1.0 - 0.28 * smoothstep(0.55, 1.5, length(vNdc));
+  c *= 0.92;
+  c = clamp(c * (2.51 * c + 0.03) / (c * (2.43 * c + 0.59) + 0.14), 0.0, 1.0);
+  c = pow(c, vec3(1.0 / 2.2));
+  // Out of oxygen: the view closes in.
+  c *= mix(1.0, 1.0 - smoothstep(1.3 - faint * 1.5, 1.6 - faint * 1.2, length(vNdc)), step(0.001, faint));
+  c += (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233)) + time) * 43758.5453) - 0.5) / 255.0;
+  color = vec4(c, 1.0);
+})";
+
+}  // namespace shaders

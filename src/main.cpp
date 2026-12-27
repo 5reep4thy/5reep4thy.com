@@ -3,6 +3,7 @@
 #include "api.h"
 #include "crypto.h"
 #include "files_api.h"
+#include "moon.h"
 #include "photos_api.h"
 #include "releases.h"
 #include "server.h"
@@ -45,13 +46,16 @@ std::uint16_t env_port(const char* name, const char* fallback) {
 
 void add_security_headers(const RequestHeader& req, ResponseHeader& res) {
     res.set("Content-Security-Policy",
-            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+            // The game compiles WebAssembly, which this allows without allowing eval.
+            "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; "
             "font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; "
             "frame-ancestors 'none'");
     res.set("X-Content-Type-Options", "nosniff");
     res.set("Referrer-Policy", "no-referrer");
     res.set("Cross-Origin-Opener-Policy", "same-origin");
     res.set("Cross-Origin-Resource-Policy", "same-origin");
+    // With the opener policy above, lets the game use several processor cores.
+    res.set("Cross-Origin-Embedder-Policy", "require-corp");
     if (!is_local_request(req))
         res.set("Strict-Transport-Security", "max-age=31536000");
 }
@@ -87,6 +91,7 @@ int serve(Store& store, const fs::path& data) {
 
     const int threads = static_cast<int>(std::max(6u, std::thread::hardware_concurrency()));
     boost::asio::io_context io(threads);
+    Moon moon(io, accounts, store);
     constexpr std::string_view files_prefix = "/api/files/";
     constexpr std::string_view downloads_prefix = "/downloads/";
     const auto path_of = [](const RequestHeader& req) {
@@ -99,6 +104,7 @@ int serve(Store& store, const fs::path& data) {
         const auto path = path_of(req);
         if (path.starts_with(files_prefix)) return files.handle(req, path.substr(files_prefix.size()));
         if (path == "/api/photos") return photos.handle(req);
+        if (path == "/api/moon") return moon.handle(req);
         if (path == "/api/releases") return releases.list(req);
         if (path.starts_with(downloads_prefix)) return releases.download(req, path.substr(downloads_prefix.size()));
         if (path.starts_with("/api/")) return accounts.handle(req, path.substr(5));
@@ -107,6 +113,10 @@ int serve(Store& store, const fs::path& data) {
     handlers.upload = [&](const RequestHeader& req) -> std::variant<Response, Upload> {
         const auto path = path_of(req);
         if (path.starts_with(files_prefix)) return files.upload(req, path.substr(files_prefix.size()));
+        return api::error(http::status::not_found, "No such endpoint.");
+    };
+    handlers.socket = [&](const RequestHeader& req) -> std::variant<Response, SocketEvents> {
+        if (path_of(req) == "/api/moon/play") return moon.join(req);
         return api::error(http::status::not_found, "No such endpoint.");
     };
     listen(io, bind, port, std::move(handlers));
