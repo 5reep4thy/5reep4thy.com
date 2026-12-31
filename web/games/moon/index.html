@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Tranquility Crew</title>
+  <title>ChandraKon</title>
   <meta name="description" content="Explore the Moon together, in your browser.">
   <meta name="theme-color" content="#060911">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
@@ -17,7 +17,7 @@
   <main id="lobby">
     <a class="brand" href="/games/"><img src="/favicon.svg" alt="" width="30" height="30">5reep4thy games</a>
     <div class="card">
-      <h1>Tranquility Crew</h1>
+      <h1>ChandraKon</h1>
       <p id="lobby-status" role="status">Landing</p>
       <progress id="loading" max="1" value="0" aria-label="Loading"></progress>
       <p id="problem" class="form-error" role="alert" hidden></p>
@@ -30,12 +30,21 @@
       </form>
       <details>
         <summary>How to play</summary>
+        <dl id="touch-keys" hidden>
+          <dt>Left thumb</dt><dd>Walk, drive or fly. Push far up to run, and let go there to keep running</dd>
+          <dt>Right side</dt><dd>Drag to look around</dd>
+          <dt>Bullet</dt><dd>Fire. Drag it to aim at the same time</dd>
+          <dt>Arrows up</dt><dd>Jump. Hold for the jetpack, or to rise</dd>
+          <dt>Yellow button</dt><dd>Appears when there is something to do. Hold or tap it as it says</dd>
+          <dt>Three dots</dt><dd>SOS, point, view, lamp and wave</dd>
+          <dt>Small map</dt><dd>Tap for the large one</dd>
+        </dl>
         <dl id="keys">
           <dt>W A S D</dt><dd>Walk or drive</dd>
-          <dt>Mouse</dt><dd>Look. The wheel zooms</dd>
+          <dt>Mouse</dt><dd>Look, with a trackpad or the arrow keys too. The wheel zooms</dd>
           <dt>Shift</dt><dd>Run</dd>
           <dt>Space</dt><dd>Jump. Hold it for the jetpack, or to brake a rover</dd>
-          <dt>Click</dt><dd>Fire the laser</dd>
+          <dt>Click, R</dt><dd>Fire the laser</dd>
           <dt>E</dt><dd>Hold to work or to help someone up. Press to get in or out of a rover or rocket</dd>
           <dt>X</dt><dd>Send an SOS</dd>
           <dt>Q</dt><dd>Point something out to the others</dd>
@@ -44,8 +53,9 @@
           <dt>Enter</dt><dd>Message the crew</dd>
         </dl>
         <p>Follow the columns of light to the tasks. Many need several people with different jobs, so talk to each other. Everyone works against the same clock.</p>
-        <p>Aliens go for whoever is nearest, but never come to the base. If you go down, someone has 40 seconds to help you up. Your suit holds nine minutes of oxygen, and refills at the base or in a rover.</p>
-        <p>The rockets to the left of the landing pad go to the space station. Hold W to climb, then fly where you look: S brakes, A and D slide, Space and Shift go up and down. V shows the docking camera. To dock, line up with a green ring, face it straight on and touch it at less than 2 m/s. Hold Shift near the ground to land.</p>
+        <p class="keyboard">If your trackpad stops while you hold W, look around with the arrow keys and fire with R.</p>
+        <p>Now and then an alien turns up. They go for whoever is nearest, but never come to the base. If you go down, someone has 40 seconds to help you up. Your suit holds nine minutes of oxygen, and refills at the base or in a rover.</p>
+        <p>The rockets to the left of the landing pad go to the space station. <span class="keyboard">Hold W to climb, then fly where you look: S brakes, A and D slide, Space and Shift go up and down. V shows the docking camera.</span><span class="touch-only">Push the stick up to climb, then fly where you look. The arrows go up and down, and the eye shows the docking camera.</span> To dock, line up with a green ring, face it straight on and touch it at less than 2 m/s. <span class="keyboard">Hold Shift near the ground to land.</span><span class="touch-only">Hold the down arrows near the ground to land.</span></p>
       </details>
     </div>
   </main>
@@ -63,7 +73,7 @@
     <div id="compass" aria-hidden="true"><canvas width="720" height="52"></canvas></div>
 
     <section id="tasks" aria-label="Tasks">
-      <p id="base"></p>
+      <button type="button" id="base" aria-expanded="true"></button>
       <progress id="base-progress" max="1" value="0" aria-label="Progress to the next level"></progress>
       <ul></ul>
     </section>
@@ -71,6 +81,8 @@
     <section id="crew" aria-label="Crew"><ul></ul></section>
 
     <div id="notices" role="status"></div>
+
+    <p id="click" hidden>Click to look around</p>
 
     <div id="prompt" hidden><kbd>E</kbd><span></span><progress max="1" value="0" aria-label="Progress"></progress></div>
 
@@ -89,22 +101,27 @@
     <canvas id="mini" width="200" height="200" aria-hidden="true"></canvas>
 
     <div id="touch" hidden>
-      <div id="stick"><i></i></div>
-      <div class="buttons">
-        <button type="button" data-hold="16">Fire</button>
-        <button type="button" data-hold="4" data-press="1">Use</button>
-        <button type="button" data-hold="2">Jump</button>
-        <button type="button" data-toggle="1">Run</button>
-      </div>
-      <div class="buttons small">
+      <div id="stick" aria-hidden="true"><b></b><div><i></i></div></div>
+      <!-- data-modes: when each shows. 0 on foot, 1 driving, 2 riding, 3 flying a rocket, 4 riding in one, 5 at the station -->
+      <button type="button" class="fire" data-hold="16" data-modes="0 2 5" aria-label="Fire"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="full" d="M14.5 3.5c3-1.2 5-1 6-0 1 1 1.200 3 0 6l-9 9-6-6zM4.300 13.700l6 6-1.800 1.800-6-6z"/></svg></button>
+      <button type="button" class="fire left" data-hold="16" data-modes="0 2 5" aria-label="Fire"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="full" d="M14.5 3.5c3-1.2 5-1 6-0 1 1 1.200 3 0 6l-9 9-6-6zM4.300 13.700l6 6-1.800 1.800-6-6z"/></svg></button>
+      <button type="button" class="jump" data-hold="2" data-modes="0" aria-label="Jump, hold for the jetpack"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l7-7 7 7M5 19l7-7 7 7"/></svg></button>
+      <button type="button" class="jump" data-hold="2" data-modes="3 5" aria-label="Up"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l7-7 7 7M5 19l7-7 7 7"/></svg></button>
+      <button type="button" class="low" data-hold="1" data-modes="3 5" aria-label="Down"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5l7 7 7-7M5 12l7 7 7-7"/></svg></button>
+      <button type="button" class="brake" data-hold="2" data-modes="1">Brake</button>
+      <button type="button" class="dock" data-press="4" data-modes="3" aria-label="Docking camera"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12c3-5 6.500-7 10-7s7 2 10 7c-3 5-6.500 7-10 7s-7-2-10-7z"/><circle cx="12" cy="12" r="3"/></svg></button>
+      <button type="button" class="sos" data-press="32" hidden>SOS</button>
+      <button type="button" class="more" aria-label="More" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><circle class="full" cx="5" cy="12" r="2"/><circle class="full" cx="12" cy="12" r="2"/><circle class="full" cx="19" cy="12" r="2"/></svg></button>
+      <div id="more" hidden>
         <button type="button" data-press="32">SOS</button>
-        <button type="button" data-press="2">Lamp</button>
+        <button type="button" data-press="16">Point</button>
         <button type="button" data-press="4">View</button>
+        <button type="button" data-press="2">Lamp</button>
         <button type="button" data-press="8">Wave</button>
-        <button type="button" data-do="chat">Chat</button>
-        <button type="button" data-do="map">Map</button>
-        <button type="button" data-do="menu">Menu</button>
       </div>
+      <button type="button" class="corner chat" data-do="chat" aria-label="Message the crew"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H11l-5 4v-4H4z"/></svg></button>
+      <button type="button" class="corner menu" data-do="menu" aria-label="Menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+      <button type="button" class="corner map" data-do="map" aria-label="Map"></button>
     </div>
   </div>
 

@@ -38,6 +38,7 @@ constexpr int kTaskPoints = 10, kSamplePoints = 2, kFindPoints = 5;
 constexpr int kRevivePoints = 5, kShiftPoints = 20;
 constexpr float kRepairTime = 28, kAlignTime = 8, kDrillTime = 40, kPressTime = 0.5f, kGrabTime = 0.8f, kSwitchTime = 1.2f;  // seconds
 constexpr float kShiftTime = 15 * 60;
+constexpr float kAlienEvery = 5 * 60;         // a stray one, in the whole world
 constexpr std::size_t kMostAliens = 40;
 constexpr float kAlienHome = 78;              // aliens keep this far from the base
 constexpr float kHealthTime = 7;              // unhurt for this many seconds, people recover
@@ -596,18 +597,18 @@ private:
         return static_cast<int>(std::count_if(aliens_.begin(), aliens_.end(), [&](const auto& a) {
             return a.second.kind != AlienKind::nest && a.second.kind != AlienKind::mite && distance(a.second.x, a.second.z, x, z) < within; }));
     }
+    // Now and then a single one, after someone who is out there. Tasks bring their own.
     void wander_in(float seconds) {
-        next_wave_ -= seconds;
-        if (next_wave_ > 0) return;
-        next_wave_ = 5;
+        next_alien_in_ -= seconds;
+        if (next_alien_in_ > 0) return;
         const auto now = Clock::now();
-        // The later in the shift, the more of them.
-        const int most = 1 + static_cast<int>(2.5f * (1 - shift_left_ / kShiftTime)) + std::min(level / 3, 3);
-        for (const auto& [id, p] : players_) {
-            if (p.orbit || station::is_rocket(p.rover) || p.down > 0 || now - p.joined < 40s || now - p.moved > kAway) continue;
-            if (std::hypot(p.state.x, p.state.z) < 130 || aliens_near(p.state.x, p.state.z, 160) >= most) continue;
-            add_near(random(0, 1) < 0.14f ? AlienKind::brute : AlienKind::stalker, p.state.x, p.state.z, 65, 105);
-        }
+        std::vector<const Player*> outside;
+        for (const auto& [id, p] : players_)
+            if (!p.orbit && !station::is_rocket(p.rover) && p.down <= 0 && now - p.joined > 40s && now - p.moved < kAway && std::hypot(p.state.x, p.state.z) > 130) outside.push_back(&p);
+        if (outside.empty()) return;  // it comes once someone is
+        const State& near = outside[static_cast<std::size_t>(random(0, static_cast<float>(outside.size()) - 0.001f))]->state;
+        add_near(random(0, 1) < 0.14f ? AlienKind::brute : AlienKind::stalker, near.x, near.z, 65, 105);
+        next_alien_in_ = kAlienEvery;
     }
     void hurt(int id, float much) {
         Player& p = players_[id];
@@ -924,9 +925,8 @@ private:
                 t.progress += seconds / kDrillTime;
                 t.wave -= seconds;
                 if (t.wave <= 0) {
-                    t.wave = 9;
-                    for (int i = std::clamp(awake(), 1, 5); i > 0; --i)
-                        if (aliens_near(t.x, t.z, 90) < 12) add_near(random(0, 1) < 0.12f ? AlienKind::brute : AlienKind::stalker, t.x, t.z, 50, 75);
+                    t.wave = 18;
+                    if (aliens_near(t.x, t.z, 90) < 3) add_near(random(0, 1) < 0.12f ? AlienKind::brute : AlienKind::stalker, t.x, t.z, 50, 75);
                 }
                 return t.progress >= 1;
             }
@@ -943,8 +943,8 @@ private:
                 t.progress = 1 - nest->second.health / nest->second.most;
                 t.wave -= seconds;
                 if (t.wave <= 0 && std::any_of(players_.begin(), players_.end(), [&](const auto& p) { return exposed(p.second) && !p.second.orbit && distance(p.second.state.x, p.second.state.z, t.x, t.z) < 70; })) {
-                    t.wave = 8;
-                    if (aliens_near(t.x, t.z, 90) < 2 + 2 * awake()) add_alien(AlienKind::stalker, t.x + random(-5, 5), t.y, t.z + random(-5, 5));
+                    t.wave = 20;
+                    if (aliens_near(t.x, t.z, 90) < 2) add_alien(AlienKind::stalker, t.x + random(-5, 5), t.y, t.z + random(-5, 5));
                 }
                 return false;
             }
@@ -970,13 +970,13 @@ private:
             }
             case TaskKind::purge: {
                 const int people = awake(true);
-                if (!t.needed && people) t.needed = 4 + 2 * std::min(people, 5);
+                if (!t.needed && people) t.needed = 2 + std::min(people, 4);
                 if (!t.needed) return false;
                 t.workers = t.killed;
                 t.progress = static_cast<float>(t.killed) / static_cast<float>(t.needed);
                 t.wave -= seconds;
-                if (people && t.wave <= 0 && t.spawned < t.needed && t.spawned - t.killed < 2 + 2 * people) {
-                    t.wave = 1.5f;
+                if (people && t.wave <= 0 && t.spawned < t.needed && t.spawned - t.killed < 1 + people) {
+                    t.wave = 5;
                     const float angle = random(0, 6.2832f);
                     const auto at = station::at({75 * std::cos(angle), random(-25, 35), 75 * std::sin(angle)});
                     if (add_alien(AlienKind::mite, at.x, at.y, at.z, t.id)) ++t.spawned;
@@ -1286,7 +1286,7 @@ private:
     std::int64_t total_ = 0;
     int next_task_ = 0, next_alien_ = 0;
     TaskKind last_kind_{}, last_orbit_{};
-    float shift_left_ = kShiftTime, next_wave_ = 5;
+    float shift_left_ = kShiftTime, next_alien_in_ = kAlienEvery;
     int shift_done_ = 0, shift_goal_ = 4;
     unsigned ticks_ = 0;
     bool running_ = false;

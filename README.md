@@ -109,12 +109,12 @@ Everyone with an account can use one shared folder, at `/files/`: upload, downlo
 
 ## Games
 
-**Tranquility Crew**, at `/games/moon/`, is an open world on the Moon for up to 32 people at once. Everyone who is signed in and presses Play lands in the same world, whether or not they know each other. They walk, fly a jetpack, drive rovers with up to four people in one, look for 12 landmarks, and fly rockets to a space station.
+**ChandraKon**, at `/games/moon/`, is an open world on the Moon for up to 32 people at once. Everyone who is signed in and presses Play lands in the same world, whether or not they know each other. They walk, fly a jetpack, drive rovers with up to four people in one, look for 12 landmarks, and fly rockets to a space station.
 
 Four tasks are always open, three on the ground and one at the station. Finishing them raises the level of the shared base, which grows. Most give people different jobs: one keeps the generator running while another repairs the mast, one reads a code out while the others press the pylons in that order, one drills while the rest hold off the aliens. Every task can also be done alone, with fewer hands asked for. Masts, arrays, drills and reactors stay where they were put up (the last 40).
 
 - **Shift clock:** everyone works against the same 15 minutes, with a number of tasks to reach. It runs only while someone plays.
-- **Aliens** go for whoever is nearest, in greater numbers later in the shift, but never come to the base. Click to fire the laser. Someone who goes down can be helped up for 40 seconds, and otherwise starts again at the base. X sends an SOS, which marks the sender for everyone.
+- **Aliens** go for whoever is nearest, but never come to the base. A stray one turns up about every five minutes, in the whole world. Three missions bring a few of their own: the drill, the nest and the mites at the station. Click to fire the laser. Someone who goes down can be helped up for 40 seconds, and otherwise starts again at the base. X sends an SOS, which marks the sender for everyone.
 - **Space station:** two rockets stand west of the landing pad and seat four each. A rocket docks if it touches a green ring straight on at less than 2 m/s. The station's capsule goes back to the base without one.
 
 - The game is C++ compiled to WebAssembly. Each player's own computer draws everything with WebGL2, and works out terrain and movement on its own processor cores. The server sends no graphics after the first download of about 400 kB.

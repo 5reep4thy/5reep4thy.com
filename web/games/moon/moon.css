@@ -37,7 +37,7 @@ progress::-moz-progress-bar { background: var(--sunlit); }
 #labels b, #labels small { width: fit-content; margin: 0 auto; padding: 0 0.35rem; background: rgb(6 9 17 / 0.5); }
 #labels b { display: block; border-radius: 4px; }
 #labels small { border-radius: 0 0 4px 4px; }
-#base { font: 500 1.15rem/1.3 var(--display); margin-bottom: 0.4rem; }
+#tasks #base { font: 500 1.15rem/1.3 var(--display); margin-bottom: 0.4rem; }
 #tasks ul { margin-top: 0.9rem !important; display: grid; gap: 0.7rem; }
 #tasks li { border-left: 3px solid var(--mark); padding-left: 0.7rem; }
 #tasks li strong { font-weight: 600; }
@@ -60,6 +60,7 @@ progress::-moz-progress-bar { background: var(--sunlit); }
 #hud.down #hurt { opacity: 0.45; animation: none; }
 @keyframes hurt { from { opacity: 1; } }
 #clock, #flight, #code { position: absolute; background: rgb(6 9 17 / 0.5); border-radius: 12px; }
+#click { position: absolute; left: 50%; top: 64%; transform: translateX(-50%); padding: 0.3rem 0.9rem; border-radius: 8px; background: rgb(6 9 17 / 0.72); }
 #clock { left: 50%; top: 4.4rem; transform: translateX(-50%); padding: 0.3rem 0.9rem; text-align: center; white-space: nowrap; }
 #clock time { display: block; font: 500 1.5rem/1.2 var(--display); font-variant-numeric: tabular-nums; }
 #clock span { display: block; font-size: 0.8125rem; color: #d4dae6; }
@@ -123,43 +124,96 @@ dialog::backdrop { background: rgb(0 0 0 / 0.55); }
 #map canvas { display: block; width: min(86vw, 78vh); height: min(86vw, 78vh); border-radius: 12px; cursor: crosshair; }
 #map p { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: 0.5rem 0.5rem 0; }
 
+/* Phones: laid out like the shooters people know from there. Sizes go by the height of the screen. */
+.touch-only, .touch .keyboard { display: none; }
+.touch .touch-only { display: inline; }
 #touch { position: absolute; inset: 0; }
-#stick { position: absolute; left: 1.5rem; bottom: 1.5rem; width: 8rem; height: 8rem; border-radius: 50%; background: rgb(255 255 255 / 0.1); border: 1px solid rgb(255 255 255 / 0.35); pointer-events: auto; touch-action: none; }
-#stick i { position: absolute; left: 50%; top: 50%; width: 3.2rem; height: 3.2rem; margin: -1.6rem; border-radius: 50%; background: rgb(255 255 255 / 0.45); }
-#touch button { pointer-events: auto; touch-action: none; user-select: none; -webkit-user-select: none; min-height: 2.75rem; border: 1px solid rgb(255 255 255 / 0.4); border-radius: 999px; background: rgb(6 9 17 / 0.55); }
-#touch button.on { background: var(--sunlit); color: #1d1204; text-shadow: none; }
-.buttons { position: absolute; right: 1.25rem; bottom: 1.5rem; display: grid; gap: 0.6rem; justify-items: end; }
-.buttons button { width: 5rem; height: 3.6rem; }
-.buttons.small { right: 7rem; grid-template-columns: repeat(3, auto); gap: 0.4rem; }
-.buttons.small button { width: auto; height: 2.75rem; padding: 0 0.8rem; font-size: 0.8125rem; }
+.touch #hud {
+  --u: clamp(0.8rem, 4.2vh, 1.15rem);
+  --l: max(0.75rem, env(safe-area-inset-left)); --r: max(0.75rem, env(safe-area-inset-right));
+  --t: max(0.6rem, env(safe-area-inset-top)); --b: max(0.6rem, env(safe-area-inset-bottom));
+  padding: 0; -webkit-touch-callout: none;
+}
+#touch button { position: absolute; display: grid; place-items: center; width: calc(3.7 * var(--u)); height: calc(3.7 * var(--u)); padding: 0; pointer-events: auto; touch-action: none; user-select: none; -webkit-user-select: none; border: 1.5px solid rgb(255 255 255 / 0.5); border-radius: 50%; background: rgb(6 9 17 / 0.38); font-size: 0.8125rem; }
+#touch svg { width: 56%; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; filter: drop-shadow(0 0 1px rgb(0 0 0 / 0.8)); }
+#touch svg .full { fill: currentColor; stroke: none; }
+#touch button.on { background: rgb(255 255 255 / 0.4); }
+#touch .fire { width: calc(5.2 * var(--u)); height: calc(5.2 * var(--u)); right: calc(var(--r) + 5.2 * var(--u)); bottom: calc(var(--b) + 3.2 * var(--u)); }
+#touch .fire.left { width: calc(3.9 * var(--u)); height: calc(3.9 * var(--u)); right: auto; left: calc(var(--l) + 0.6 * var(--u)); bottom: calc(var(--b) + 12.6 * var(--u)); }
+#touch .jump, #touch .dock { right: calc(var(--r) + 0.5 * var(--u)); bottom: calc(var(--b) + 6.2 * var(--u)); }
+#touch .low { right: calc(var(--r) + 0.5 * var(--u)); bottom: calc(var(--b) + 1.5 * var(--u)); }
+#touch .dock { right: calc(var(--r) + 5.4 * var(--u)); bottom: calc(var(--b) + 3.8 * var(--u)); }
+#touch .brake { width: calc(5.2 * var(--u)); height: calc(5.2 * var(--u)); right: calc(var(--r) + 2.5 * var(--u)); bottom: calc(var(--b) + 3 * var(--u)); }
+#touch .more { width: calc(3 * var(--u)); height: calc(3 * var(--u)); right: calc(var(--r) + 0.85 * var(--u)); bottom: calc(var(--b) + 10.9 * var(--u)); }
+#more { position: absolute; right: calc(var(--r) + 4.4 * var(--u)); bottom: calc(var(--b) + 10.9 * var(--u)); display: flex; gap: 0.35rem; padding: 0.25rem; border-radius: 999px; background: rgb(6 9 17 / 0.6); }
+#touch #more button { position: static; width: 3rem; height: 2.75rem; border: 0; border-radius: 999px; background: none; }
+#touch .sos { background: var(--alarm); border-color: #fff; color: #200502; font-weight: 700; text-shadow: none; right: calc(var(--r) + 11 * var(--u)); bottom: calc(var(--b) + 1.2 * var(--u)); }
+#touch .corner { width: 2.6rem; height: 2.6rem; border-color: rgb(255 255 255 / 0.25); right: calc(var(--r) + 6.4rem); }
+#touch .chat { top: var(--t); }
+#touch .menu { top: calc(var(--t) + 3rem); }
+#touch .map { top: var(--t); right: var(--r); width: 6rem; height: 6rem; border: 0; background: none; }
 
-.touch #cross, .touch #compass { display: none; }
-.touch #suit { bottom: auto; top: 0.75rem; gap: 0.9rem; padding: 0.4rem 0.6rem; }
-.touch .gauge { width: 6rem; font-size: 0.8125rem; }
-.touch #mini { width: 6.5rem; height: 6.5rem; top: 0.75rem; right: 0.75rem; }
-.touch #crew { display: none; }
-.touch #clock { top: 3.6rem; padding: 0.15rem 0.6rem; }
+#stick { position: absolute; left: 0; bottom: 0; width: 42%; height: 68%; pointer-events: auto; touch-action: none; }
+#stick div, #stick b { position: absolute; left: calc(var(--l) + 6 * var(--u)); top: calc(100% - var(--b) - 5.6 * var(--u)); border-radius: 50%; transform: translate(-50%, -50%); }
+#stick div { width: calc(8.4 * var(--u)); height: calc(8.4 * var(--u)); border: 1.5px solid rgb(255 255 255 / 0.4); background: rgb(6 9 17 / 0.22); }
+#stick i { position: absolute; inset: 29%; border-radius: 50%; background: rgb(255 255 255 / 0.55); }
+#stick b { display: none; width: calc(2.2 * var(--u)); height: calc(2.2 * var(--u)); border: 1.5px solid #fff; background: rgb(6 9 17 / 0.5); }
+#stick b::after { content: ""; position: absolute; left: 50%; top: 58%; width: 32%; height: 32%; border: solid #fff; border-width: 2px 0 0 2px; transform: translate(-50%, -50%) rotate(45deg); }
+#stick.held.run b { display: block; }
+#stick b.on { background: var(--sunlit); }
+#stick.run div { border-color: var(--sunlit); }
+
+#base { display: block; width: 100%; padding: 0; border: 0; background: none; color: inherit; text-align: left; }
+.touch #tasks #base { pointer-events: auto; margin: 0; font-size: 0.9375rem; min-height: 1.9rem; }
+.touch #base::after { content: ""; display: inline-block; width: 0.4rem; height: 0.4rem; margin: 0 0 0.2rem 0.5rem; border: solid; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.touch #base[aria-expanded=true]::after { transform: translateY(0.25rem) rotate(225deg); }
+.touch #base[aria-expanded=false] ~ ul { display: none; }
+.touch #tasks { left: var(--l); top: var(--t); width: 12.5rem; font-size: 0.8125rem; padding: 0.3rem 0.7rem 0.45rem; z-index: 1; }
+.touch #tasks:has([aria-expanded=true]) ~ #touch .fire.left { visibility: hidden; }
+.touch #tasks:has([aria-expanded=true]) { background: rgb(6 9 17 / 0.82); }
+.touch #tasks li p { font-size: 0.75rem; line-height: 1.3; }
+.touch #tasks ul { gap: 0.4rem; margin-top: 0.5rem !important; }
+.touch #compass, .touch #crew { display: none; }
+.touch #mini { width: 6rem; height: 6rem; top: var(--t); right: var(--r); }
+.touch #clock { top: var(--t); padding: 0.1rem 0.7rem; }
 .touch #clock time { font-size: 1.05rem; }
 .touch #clock span { font-size: 0.6875rem; }
-.touch #flight { bottom: auto; top: 7.75rem; right: 0.75rem; width: 11rem; font-size: 0.75rem; padding: 0.4rem 0.6rem; }
-.touch #tasks { left: 0.75rem; top: 0.75rem; width: 11.5rem; font-size: 0.8125rem; }
-.touch #tasks li p { display: none; }
-.touch #tasks ul { gap: 0.35rem; margin-top: 0.5rem !important; }
-.touch #chat { left: 0.75rem; bottom: 11rem; width: 60vw; }
+.touch #suit { bottom: var(--b); gap: 0.7rem; padding: 0.25rem 0.7rem 0.4rem; }
+.touch .gauge { width: 5.2rem; font-size: 0.6875rem; gap: 0.1rem; }
+.touch #health { width: 7.5rem; }
+.touch meter { height: 5px; }
+.touch #speed { width: auto; white-space: nowrap; font-size: 0.6875rem; }
+.touch #chat { left: var(--l); top: calc(var(--t) + 3.4rem); bottom: auto; width: 15rem; font-size: 0.75rem; }
+.touch #chat li:nth-last-child(n+4) { display: none; }
+.touch #chat.open { z-index: 3; width: min(28rem, calc(100vw - 11rem)); }
+.touch #chat form { position: relative; }
+.touch #chat input { font-size: 1rem; }
+.touch #flight { left: var(--l); right: auto; top: calc(var(--t) + 3.4rem); bottom: auto; width: 10.5rem; font-size: 0.75rem; padding: 0.4rem 0.6rem; }
+.touch #flight:not([hidden]) ~ #chat:not(.open) { top: calc(var(--t) + 11.5rem); }
+.touch #notices { top: 22%; width: min(24rem, 44vw); }
+.touch #notices p { font-size: 1.05rem; }
+.touch #notices p.small { font-size: 0.8125rem; }
+/* What there is to do right now is itself the button. */
+.touch #prompt { left: 55%; top: 52%; transform: none; max-width: 12.5rem; padding: 0.6rem 1rem; white-space: normal; font-size: 0.875rem; line-height: 1.25; pointer-events: auto; touch-action: none; user-select: none; -webkit-user-select: none; background: var(--sunlit); color: #1d1204; text-shadow: none; font-weight: 600; border-radius: 12px; }
+.touch #prompt.on { filter: brightness(1.2); }
+.touch #prompt.info { pointer-events: none; background: rgb(6 9 17 / 0.72); color: inherit; font-weight: 400; }
 .touch #prompt kbd { display: none; }
-.touch #prompt { top: 48%; }
-.touch #notices { top: 33%; }
+.touch #prompt progress { background: rgb(0 0 0 / 0.3); }
+.touch #prompt progress::-webkit-progress-bar { background: rgb(0 0 0 / 0.3); }
+.touch #prompt progress::-webkit-progress-value { background: #1d1204; }
+.touch #prompt progress::-moz-progress-bar { background: #1d1204; }
 @media (orientation: portrait) {
-  .touch #suit { top: 8rem; left: auto; right: 0.75rem; transform: none; flex-direction: column; align-items: end; gap: 0.35rem; }
-  .touch #clock { top: 11rem; left: 0.75rem; transform: none; }
-  .touch #flight { top: 17rem; }
-  .touch #notices { top: 34%; }
-  .touch .buttons.small { right: 0.75rem; bottom: 14.5rem; }
-}
-@media (max-height: 480px) {
-  .touch .buttons:not(.small) { bottom: 1rem; gap: 0.35rem; }
-  .touch .buttons:not(.small) button { height: 2.9rem; }
-  .touch #flight { top: 7.5rem; right: 6.75rem; }
+  .touch #tasks { width: 10.5rem; }
+  .touch #clock { top: calc(var(--t) + 3.4rem); left: var(--l); transform: none; }
+  .touch #chat, .touch #flight { top: calc(var(--t) + 7.2rem); }
+  .touch #chat { width: 60vw; }
+  .touch #flight:not([hidden]) ~ #chat:not(.open) { top: calc(var(--t) + 15.5rem); }
+  .touch #suit { left: auto; right: var(--r); bottom: auto; top: calc(var(--t) + 6.6rem); transform: none; flex-direction: column; align-items: end; gap: 0.3rem; }
+  .touch #notices { top: 41%; width: 80vw; }
+  .touch #prompt { left: 50%; top: 55%; transform: translateX(-50%); }
+  #stick { width: 50%; height: 45%; }
+  #touch .fire { right: calc(var(--r) + 4 * var(--u)); }
+  #touch .sos { right: calc(50% - 1.85 * var(--u)); bottom: calc(var(--b) + 16 * var(--u)); }
 }
 @media (max-height: 620px) { #crew { top: 12rem; } #mini { width: 10rem; height: 10rem; } }
 @media (max-width: 900px) { #compass { display: none; } }

@@ -25,7 +25,8 @@ const taskLook = {
   10: { name: "Reset the breakers", color: "#ffcb66", how: "At the station. Each one stays on for a short while only." },
   11: { name: "Clear out the mites", color: "#94ffd6", how: "At the station. Shoot them all." },
 };
-const phone = matchMedia("(pointer: coarse)").matches;
+// Touch controls are for phones and tablets, not for laptops whose screen can be touched as well.
+const phone = matchMedia("(pointer: coarse)").matches && !(Element.prototype.requestPointerLock && matchMedia("(any-pointer: fine)").matches && !/Android|Mobile/.test(navigator.userAgent));
 let game, crew = new Map(), tasks = new Map(), landmarks = [], me = 0, playing = false, ended = false;
 
 // ---- lobby ----
@@ -71,7 +72,11 @@ async function loadProfile() {
 $("#join").addEventListener("submit", async (event) => {
   event.preventDefault();
   const { name, colour } = event.target.elements, button = event.target.querySelector("button");
-  startSound();  // browsers allow it only from a click
+  startSound();  // browsers allow these only from a click, and the server's answer can take too long
+  capture();
+  if (phone) {  // iPhones allow neither
+    Promise.resolve(document.documentElement.requestFullscreen?.()).then(() => screen.orientation?.lock?.("landscape")).catch(() => {});
+  }
   button.disabled = true;
   problem("");
   try {
@@ -80,9 +85,11 @@ $("#join").addEventListener("submit", async (event) => {
     $("#lobby").hidden = true;
     $("#hud").hidden = false;
     playing = true;
-    capture();
+    if (!captured()) capture();
     game._moon_play();
   } catch (error) {
+    document.exitPointerLock?.();
+    if (document.fullscreenElement) document.exitFullscreen();
     problem(error instanceof TypeError ? "The server cannot be reached. Try again." : error.message);
     button.disabled = false;
   }
@@ -133,6 +140,7 @@ const receive = {
       notice("Welcome to the Moon");
       notice(phone ? "Follow the columns of light to the tasks" : "Follow the columns of light to the tasks. Rovers are parked behind the landing pad.", true, 9);
     }
+    if (!me && phone && innerHeight > innerWidth) notice("Turn your phone sideways to play", false, 9);
     me = id;
     showCode();
   },
@@ -150,7 +158,7 @@ const receive = {
     }));
   },
   tasks({ level, done, needed, list }) {
-    $("#base").textContent = `Base level ${level}`;
+    $("#base").textContent = phone ? `Level ${level} \u00b7 ${list.length} tasks` : `Base level ${level}`;
     $("#base-progress").value = done / needed;
     tasks = new Map(list.map((task) => [task.id, task]));
     const lines = $("#tasks ul");
@@ -268,8 +276,8 @@ const prompts = {
   13: () => "Read this order out to the others", 14: (space) => space ? "Hold to grab the crate" : "Hold to pick up the power cell",
   15: (space) => space ? "Bring it into the hub" : "Carry it to the reactor", 16: (on) => on ? "Hold to keep this breaker on" : "Hold to switch the breaker on",
   17: (id) => `Hold to help ${nameOf(id)} up`, 18: () => "Give up and start again at the base", 19: () => "Ride the capsule down to the base",
-  20: (taken) => taken ? "Ride along in the rocket" : "Board the rocket", 21: (pilot) => pilot ? "Go aboard the station. Space undocks" : "Go aboard the station",
-  22: () => "The mast has no power. Someone has to run the generator", 23: (pilot) => pilot ? "Get out. W takes off" : "Get out",
+  20: (taken) => taken ? "Ride along in the rocket" : "Board the rocket", 21: (pilot) => pilot ? `Go aboard the station. ${phone ? "Up" : "Space"} undocks` : "Go aboard the station",
+  22: () => "The mast has no power. Someone has to run the generator", 23: (pilot) => pilot ? `Get out. ${phone ? "The stick" : "W"} takes off` : "Get out",
 };
 const kinds = { 1: "task", 2: "landmark", 3: "person", 4: "rover", 5: "ping", 6: "base", 7: "item", 8: "alien", 9: "sos", 10: "pylon", 11: "station", 12: "helper", 13: "breaker" };
 const labels = new Map();
@@ -343,7 +351,9 @@ function show(frame, data) {
     if (label.color !== color) label.node.style.setProperty("--mark", label.color = color);
     const metres = far(distance);
     if (label.metres !== metres) label.away.textContent = label.metres = metres;
-    label.node.style.transform = `translate(${(data[i + 2] * width).toFixed(1)}px, ${(data[i + 3] * height).toFixed(1)}px)`;
+    // On a phone held sideways, the buttons are along both edges.
+    const edge = phone && width > height ? 150 : 0, across = Math.max(edge, Math.min(width - edge, data[i + 2] * width));
+    label.node.style.transform = `translate(${across.toFixed(1)}px, ${(data[i + 3] * height).toFixed(1)}px)`;
   }
   for (const [key, label] of labels) if (!seen.has(key)) { label.node.remove(); labels.delete(key); }
 
@@ -356,11 +366,12 @@ function show(frame, data) {
   $("#hud").classList.toggle("down", down > 0);
   $("#cross").classList.toggle("target", target > 0);
   showClock();
+  showButtons(mode, down, health);
   showFlight(mode, { up, speed, port, closing, angle, side });
   if (mode !== show.mode) {
     show.mode = mode;
-    if (mode === 3 && !show.flown) { show.flown = true; notice(phone ? "Push the stick up to climb. Then fly where you look." : "Hold W to climb. Then the rocket flies where you look. The station is marked in blue.", true, 12); }
-    if (mode === 5) notice(phone ? "You float: fly where you look, Jump goes up" : "You float: W flies where you look, Space and Shift go up and down.", true, 8);
+    if (mode === 3 && !show.flown) { show.flown = true; notice(phone ? "Push the stick up to climb. Then fly where you look. The eye shows the docking camera." : "Hold W to climb. Then the rocket flies where you look. The station is marked in blue.", true, 12); }
+    if (mode === 5) notice(phone ? "You float: fly where you look. The arrows go up and down." : "You float: W flies where you look, Space and Shift go up and down.", true, 8);
   }
   const pace = `${Math.round(speed * 3.6)} km/h`;
   if ($("#speed").textContent !== pace) $("#speed").textContent = pace;
@@ -387,19 +398,41 @@ function show(frame, data) {
 
 const held = new Set();
 let pressed = 0, lookX = 0, lookY = 0, zoom = 0, sensitivity = 1;
-const stick = { x: 0, y: 0 }, touchHeld = new Set();
+const stick = { x: 0, y: 0, run: false, keep: false }, touchHeld = new Map();  // button to bits
+let flightMode = 0;  // how the player gets about; see data-modes in the page
+function stopStick() {
+  Object.assign(stick, { x: 0, y: 0, run: false, keep: false });
+  $("#stick").classList.remove("run");
+  $("#stick b").classList.remove("on");
+  $("#stick i").style.transform = "";
+}
+// Only the buttons that do something right now.
+function showButtons(mode, down, health) {
+  const state = `${mode} ${down > 0} ${health < 0.35}`;
+  if (!phone || state === showButtons.state) return;
+  showButtons.state = state;
+  if (flightMode !== mode || down) stopStick();
+  flightMode = mode;
+  for (const button of $("#touch").querySelectorAll("[data-modes]")) button.hidden = down > 0 || !button.dataset.modes.split(" ").includes(String(mode));
+  $("#touch .sos").hidden = !(down > 0 || health < 0.35);
+}
+const looks = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -0.6], ArrowDown: [0, 0.6] };
 const presses = { KeyE: 1, KeyF: 2, KeyV: 4, KeyG: 8, KeyQ: 16, KeyX: 32 };
 let firing = false;
 const typing = () => !$("#chat form").hidden;
 const busy = () => typing() || !!document.querySelector("dialog[open]");
 const captured = () => document.pointerLockElement === $("#game");
 
-function capture() {
-  if (phone || !playing) return;
-  // Refused for a moment after Escape; the next click tries again.
+let retry = 0;
+function capture(again = true) {
+  if (phone || ended) return;
+  // Refused for about a second after Escape, so it is tried once more by itself. After that the
+  // page asks for a click.
+  clearTimeout(retry);
+  if (again) retry = setTimeout(() => { if (playing && !busy() && !captured()) capture(false); }, 1400);
   Promise.resolve($("#game").requestPointerLock?.()).catch(() => {});
 }
-function letGo() { firing = false; held.clear(); touchHeld.clear(); stick.x = stick.y = 0; }
+function letGo() { firing = false; held.clear(); touchHeld.clear(); stopStick(); }
 
 function openChat() {
   $("#chat form").hidden = false;
@@ -461,13 +494,17 @@ addEventListener("blur", letGo);
 
 // Escape frees the mouse without a key event, so that opens the menu.
 document.addEventListener("pointerlockchange", () => {
+  settling = 1;
   if (!captured() && playing && !busy()) open($("#menu"));
 });
 document.addEventListener("mousedown", (event) => { if (event.button === 0 && captured()) firing = true; });
 document.addEventListener("mouseup", (event) => { if (event.button === 0) firing = false; });
 $("#game").addEventListener("click", () => { if (playing && !busy() && !captured()) capture(); });
+let settling = 0;  // the first move after the mouse is captured can be a jump from where it was
 document.addEventListener("mousemove", (event) => {
-  if (!captured()) return;
+  // Without the mouse, dragging works too.
+  if (!captured() && !(playing && !phone && !busy() && event.buttons & 1)) return;
+  if (settling && settling--) return;
   // Some browsers report a jump now and then.
   if (Math.abs(event.movementX) > 400 || Math.abs(event.movementY) > 400) return;
   lookX += event.movementX * 0.0022 * sensitivity;
@@ -475,11 +512,17 @@ document.addEventListener("mousemove", (event) => {
 });
 $("#game").addEventListener("wheel", (event) => {
   event.preventDefault();
-  zoom += Math.max(-2, Math.min(2, event.deltaY / 60));
+  // A wheel sends a few large steps, a trackpad very many small ones, and more after the fingers
+  // are gone. Pinching and swiping sideways are not meant as zoom at all.
+  if (event.ctrlKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
+  const steps = event.deltaMode ? event.deltaY / 1.5 : event.deltaY / (Math.abs(event.deltaY) < 50 ? 300 : 60);
+  zoom += Math.max(-2, Math.min(2, steps));
 }, { passive: false });
 
 if (phone) {
   document.body.classList.add("touch");
+  $("#touch-keys").hidden = false;
+  $("#keys").hidden = true;
   $("#touch").hidden = false;
   let finger = null, from;
   $("#game").addEventListener("pointerdown", (event) => { finger ??= event.pointerId; if (finger === event.pointerId) from = event; });
@@ -491,40 +534,103 @@ if (phone) {
   });
   for (const type of ["pointerup", "pointercancel"]) $("#game").addEventListener(type, (event) => { if (event.pointerId === finger) finger = null; });
 
-  const pad = $("#stick"), knob = $("#stick i");
+  // The stick appears under the thumb. Pushed far up it runs, and let go up there it keeps running.
+  const area = $("#stick"), ring = $("#stick div"), knob = $("#stick i"), lock = $("#stick b");
+  let start = null;
   const push = (event) => {
-    const box = pad.getBoundingClientRect(), half = box.width / 2;
-    let x = (event.clientX - box.left) / half - 1, y = (event.clientY - box.top) / half - 1;
+    const reach = ring.clientWidth / 2 || 60, x = (event.clientX - start.x) / reach, y = (event.clientY - start.y) / reach;
     const long = Math.max(1, Math.hypot(x, y));
     [stick.x, stick.y] = [x / long, y / long];
-    knob.style.transform = `translate(${stick.x * half * 0.6}px, ${stick.y * half * 0.6}px)`;
+    stick.run = y < -1.25 && Math.abs(x) < 1.1;
+    stick.keep = y < -1.6 && Math.abs(x) < 1.1;
+    knob.style.transform = `translate(${stick.x * reach * 0.7}px, ${stick.y * reach * 0.7}px)`;
+    lock.classList.toggle("on", stick.keep);
+    area.classList.toggle("run", stick.run && flightMode === 0);
   };
-  pad.addEventListener("pointerdown", (event) => { pad.setPointerCapture(event.pointerId); push(event); });
-  pad.addEventListener("pointermove", (event) => { if (pad.hasPointerCapture(event.pointerId)) push(event); });
-  for (const type of ["pointerup", "pointercancel"]) pad.addEventListener(type, () => { stick.x = stick.y = 0; knob.style.transform = ""; });
+  area.addEventListener("pointerdown", (event) => {
+    if (start) return;
+    area.setPointerCapture(event.pointerId);
+    start = { x: event.clientX, y: event.clientY, id: event.pointerId };
+    const box = area.getBoundingClientRect();
+    ring.style.left = `${event.clientX - box.left}px`;
+    ring.style.top = `${event.clientY - box.top}px`;
+    lock.style.left = ring.style.left;
+    lock.style.top = `${event.clientY - box.top - ring.clientWidth * 0.85}px`;
+    area.classList.add("held");
+    push(event);
+  });
+  area.addEventListener("pointermove", (event) => { if (event.pointerId === start?.id) push(event); });
+  area.addEventListener("lostpointercapture", (event) => {
+    if (event.pointerId !== start?.id) return;
+    start = null;
+    const keep = stick.keep && flightMode === 0;
+    for (const node of [ring, lock]) node.style.left = node.style.top = "";
+    area.classList.remove("held");
+    if (keep) [stick.x, stick.y] = [0, -1];
+    else stopStick();
+  });
 
-  for (const button of $("#touch").querySelectorAll("button")) {
-    const { hold, press, toggle, do: action } = button.dataset;
+  // Whatever is held can also be dragged, to aim or look with the same thumb.
+  const holdable = (button, hold, press) => {
+    let id = null, last;
     button.addEventListener("pointerdown", (event) => {
       event.preventDefault();
-      pressed |= Number(press ?? 0);
-      if (hold) { button.setPointerCapture(event.pointerId); touchHeld.add(Number(hold)); button.classList.add("on"); }
-      if (toggle) button.classList.toggle("on") ? touchHeld.add(Number(toggle)) : touchHeld.delete(Number(toggle));
+      if (id !== null || button.classList.contains("info")) return;
+      pressed |= press;
+      button.setPointerCapture(event.pointerId);
+      id = event.pointerId, last = event;
+      touchHeld.set(button, hold);
+      button.classList.add("on");
     });
-    if (hold) for (const type of ["pointerup", "pointercancel"]) button.addEventListener(type, () => { touchHeld.delete(Number(hold)); button.classList.remove("on"); });
-    if (action) button.addEventListener("click", () => action === "chat" ? openChat() : open($("#" + action)));
+    button.addEventListener("pointermove", (event) => {
+      if (event.pointerId !== id) return;
+      lookX += (event.clientX - last.clientX) * 0.006 * sensitivity;
+      lookY += (event.clientY - last.clientY) * 0.006 * sensitivity;
+      last = event;
+    });
+    // Also comes when the button is hidden under the finger.
+    button.addEventListener("lostpointercapture", (event) => {
+      if (event.pointerId !== id) return;
+      id = null;
+      touchHeld.delete(button);
+      button.classList.remove("on");
+    });
+  };
+  holdable($("#prompt"), 4, 1);
+  const more = (open) => { $("#more").hidden = !open; $("#touch .more").setAttribute("aria-expanded", open); };
+  $("#touch .more").addEventListener("click", () => more($("#more").hidden));
+  for (const button of $("#touch").querySelectorAll("button[data-hold], button[data-press], button[data-do]")) {
+    const { hold, press, do: action } = button.dataset;
+    if (hold) holdable(button, Number(hold), 0);
+    else button.addEventListener("click", () => {
+      more(false);
+      if (press) pressed |= Number(press);
+      else if (action === "chat") openChat();
+      else open($("#" + action));
+    });
   }
+  $("#touch").addEventListener("contextmenu", (event) => event.preventDefault());
 }
 
+let lastRead = 0, turning = 0;
 function read(to) {
   const key = (...codes) => codes.some((code) => held.has(code)) ? 1 : 0;
   const active = playing && !busy();
   let bits = 0;
-  for (const bit of touchHeld) bits |= bit;
-  bits |= key("ShiftLeft", "ShiftRight") | key("Space") * 2 | key("KeyE") * 4 | (firing ? 16 : 0);
+  for (const bit of touchHeld.values()) bits |= bit;
+  if (stick.run && flightMode === 0) bits |= 1;
+  bits |= key("ShiftLeft", "ShiftRight") | key("Space") * 2 | key("KeyE") * 4 | (firing || held.has("KeyR") ? 16 : 0);
   if (bits & 2) bits |= 8;  // the jump key brakes a rover
-  to[0] = active ? key("KeyD", "ArrowRight") - key("KeyA", "ArrowLeft") + stick.x : 0;
-  to[1] = active ? key("KeyW", "ArrowUp") - key("KeyS", "ArrowDown") - stick.y : 0;
+  to[0] = active ? key("KeyD") - key("KeyA") + stick.x : 0;
+  to[1] = active ? key("KeyW") - key("KeyS") - stick.y : 0;
+  // The arrow keys look around, for laptops that switch the trackpad off while keys are held.
+  const now = performance.now(), passed = Math.min(0.1, (now - lastRead) / 1000);
+  lastRead = now;
+  let x = 0, y = 0;
+  for (const [code, [right, down]] of Object.entries(looks)) if (held.has(code)) x += right, y += down;
+  turning = x || y ? Math.min(1, turning + passed * 4) : 0;  // slowly at first, to aim
+  if (active) lookX += x * turning * 2.2 * passed * sensitivity, lookY += y * turning * 2.2 * passed * sensitivity;
+  $("#click").hidden = phone || !active || captured();
   to[2] = lookX;
   to[3] = lookY;
   to[4] = active ? bits : 0;
@@ -533,6 +639,10 @@ function read(to) {
   to[7] = active ? 1 : 0;
   lookX = lookY = zoom = pressed = 0;
 }
+
+// On a phone the list of tasks opens with a tap on its heading.
+$("#base").setAttribute("aria-expanded", !phone);
+$("#base").addEventListener("click", () => $("#base").setAttribute("aria-expanded", $("#base").getAttribute("aria-expanded") !== "true"));
 
 // ---- settings ----
 

@@ -824,7 +824,9 @@ void Game::place_camera(const ui::Input& input, float dt) {
     still_ = std::abs(input.look_x) + std::abs(input.look_y) > 1e-4f ? 0 : still_ + dt;
     float& distance = ride ? rover_distance_ : distance_;
     distance = std::clamp(distance * std::exp(input.zoom * 0.12f), 1.6f, 16.0f);
-    if (ride && !in_rocket() && still_ > 1.6f && std::abs(ride->rover.speed) > 1.5f) {  // swing in behind
+    // Swing in behind, but for the driver only: passengers look where they like. A finger that is
+    // lifted from a trackpad to start again is not a wish for this, so it takes a while.
+    if (driving() && !in_rocket() && still_ > 3 && std::abs(ride->rover.speed) > 1.5f) {
         const Vec3 ahead = rotate(ride->rover.turned, {0, 0, -1});
         look_yaw_ = turn_to(look_yaw_, std::atan2(-ahead.x, -ahead.z), ease(1.8f, dt));
         look_pitch_ = mix(look_pitch_, -0.16f, ease(0.8f, dt));
