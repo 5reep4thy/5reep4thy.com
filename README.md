@@ -1,6 +1,6 @@
 # Homepage
 
-A personal homepage set in space, with app releases to download, user accounts and a multiplayer Moon game, served by a small C++20 server.
+A personal homepage set in space, with app releases to download, user accounts, an admin page and a multiplayer Moon game, served by a small C++20 server.
 
 ## Run it
 
@@ -25,6 +25,7 @@ The [game](#games) also needs [Emscripten](https://emscripten.org/) 6 (`brew ins
 | `SITE_GOOGLE_ID`, `SITE_GOOGLE_SECRET` | | Turn on Google sign-in |
 | `SITE_PASSWORD_LOGIN` | `on` | `off` leaves Google as the only way to sign in |
 | `SITE_ORIGIN` | `http://localhost:8080` | The public address, which Google sends people back to |
+| `SITE_ROOT_ADMIN` | | The email of the one account that can use the [admin page](#admin-page). Without it nobody can |
 | `SITE_PHOTOS_SWITCH` | | The file that holds `on` or `off` for the photo server. Without it there is no switch |
 | `SITE_PHOTOS_URL` | `http://localhost:2283` | Where people open the photo server |
 | `SITE_PHOTOS_PORT` | `2283` | Where it answers on this machine |
@@ -32,7 +33,7 @@ The [game](#games) also needs [Emscripten](https://emscripten.org/) 6 (`brew ins
 
 ## Accounts
 
-Only you can add people. The email address is the username:
+Only you can add people, here or on the [admin page](#admin-page). The email address is the username:
 
 ```bash
 ./build/5reep4thy-com-backend add-user someone@example.com
@@ -42,6 +43,7 @@ It asks for a first password. Pass it on privately, and ask them to change it af
 
 - Passwords are stored only as salted scrypt hashes. They need at least 12 characters.
 - A sign-in lasts 30 days, or 14 days without a visit. Changing the password signs out every other device.
+- The account page lists the devices that are signed in, and can sign out one of them or all the others. It shows the browser and system each one names, such as "Chrome on Mac", and when it was last used, to the hour. Addresses are not kept.
 - After 5 wrong passwords for an email, sign-in for it pauses for 30 seconds, doubling up to 16 minutes. There are overall limits too: 60 wrong passwords a minute and, if sign-up is open, 20 attempts an hour.
 - **Email addresses are not checked.** The server sends no email, and people can change their address to any other. Do not treat an account's email as proof of who someone is.
 
@@ -62,6 +64,21 @@ Because emails are not checked, there is no "forgot password" link. The other co
 Back up by stopping the server and copying `accounts.db`.
 
 To act on who is signed in, page scripts can read `/api/session`. To protect something, check the session in the C++ server, as `AccountsApi::handle` does: hiding it in the page alone protects nothing.
+
+### Admin page
+
+At `/admin/`, one account, the root admin, can add people, reset a password, sign someone out everywhere, delete an account, and give or take the [photo server's switch](#photo-backup). It also shows the disk space, how many are playing, and what the server logged since it started (the last 200 lines).
+
+Set the email in `SITE_ROOT_ADMIN`. On the laptop that is a line in `deploy/site.env`, and `run.sh` uses the same one here. Then add the account on the server, if it is not there yet:
+
+```bash
+sudo 5reep4thy-com-admin add-user you@example.com
+```
+
+- Only an account whose email you set yourself counts. Someone who signs up with that email, or changes theirs to it, gets nothing, and the site refuses both.
+- The root admin's own account cannot be deleted, or its email changed, on the site. Use the command line for that.
+- New passwords are made by the server and shown once. While `SITE_PASSWORD_LOGIN` is `off` they are of no use, and people sign in with Google.
+- Everything done there is logged, and refused attempts count as critical events. Whoever gets into this account controls all the others, so give it a password used nowhere else.
 
 ### Google sign-in
 
@@ -113,13 +130,18 @@ Everyone with an account can use one shared folder, at `/files/`: upload, downlo
 
 Four tasks are always open, three on the ground and one at the station. Finishing them raises the level of the shared base, which grows. Most give people different jobs: one keeps the generator running while another repairs the mast, one reads a code out while the others press the pylons in that order, one drills while the rest hold off the aliens. Every task can also be done alone, with fewer hands asked for. Masts, arrays, drills and reactors stay where they were put up (the last 40).
 
+- **Two places at once:** while at least two people are playing, up to two more missions are open for people at different sites, marked A and B. None can be done alone, and each needs them to talk. *Relays:* each terminal shows the order for the other site's pylons, and the sites take turns. *Keys:* two keys have to be turned within a second and a half, three times. *Crane:* one works the levers without seeing the load, the other stands where it has to go and says where to. *Probes:* one reads the bearings at a post, the others dig where they are told. They give 20 points, twice as many as other tasks, and close after a minute with only one person left.
+- **Leaderboard and achievements:** L shows the ten best players, your own place, and 18 achievements with how far you are. Achievements are worked out from counts, such as tasks finished or metres driven, that the server has kept since this was added. Landmarks found earlier count too.
+- **Radio:** hold C to talk, and everyone in the game hears it. Tab shows who is there, and sets whom you talk to and whom you hear: everyone, or only friends you tick. Anyone can be muted. The microphone can also stay open, and is then sent only while you speak, or be off. Friends are remembered in that browser.
 - **Shift clock:** everyone works against the same 15 minutes, with a number of tasks to reach. It runs only while someone plays.
 - **Aliens** go for whoever is nearest, but never come to the base. A stray one turns up about every five minutes, in the whole world. Three missions bring a few of their own: the drill, the nest and the mites at the station. Click to fire the laser. Someone who goes down can be helped up for 40 seconds, and otherwise starts again at the base. X sends an SOS, which marks the sender for everyone.
 - **Space station:** two rockets stand west of the landing pad and seat four each. A rocket docks if it touches a green ring straight on at less than 2 m/s. The station's capsule goes back to the base without one.
+- **Inside the station:** behind the hangar are a garden, a laboratory, crew quarters, an observatory, a ball court and a command deck, joined by passages. People float through them, and nothing in there is a mission. They can grow and pick strawberries, poke a ball of water, ring chimes, print food, switch the music, read logs, look down at the Moon through a telescope, throw a ball through hoops, change the lights, switch a hologram on and press a red button that they should not. Everyone sees the same lights, music, plants and ball. Aliens cannot get in, and suits refill anywhere aboard. The rooms and what is in them are listed in `game/shared/station.h`.
 
 - The game is C++ compiled to WebAssembly. Each player's own computer draws everything with WebGL2, and works out terrain and movement on its own processor cores. The server sends no graphics after the first download of about 400 kB.
 - The server handles messages, tasks, rovers, scores and the base's level over a WebSocket at `/api/moon/play`. It checks what players report, such as how far they moved. It also moves the aliens and decides what a laser hits, who is hurt and when a rocket docks. Scores, the base's level and what has been built are kept in `accounts.db`.
 - Players see each other's callsign, chosen when joining, and never the email. Chat messages are not stored or logged.
+- Speech goes through the server, so players never learn each other's IP address. It is passed on only to those it is for, and never stored or logged. It is not encrypted from the server itself. Each speaker takes 32 kbit/s, once from them and once to every listener, so 10 people who all hear one speaker take 320 kbit/s of the laptop's upload. Browsers allow the microphone only over HTTPS and on this computer. By IP address, people can listen but not talk.
 - Over plain HTTP by IP address, browsers allow a page only one core, so a second build is used there. It looks the same but can run slower.
 - The game lowers its resolution by itself when a computer cannot keep up. Players can also choose Fast, Balanced or Best in its menu (Esc). Fast draws about an eighth of the pixels of Best on a sharp screen, with simpler shadows, no glow and less scenery.
 
@@ -133,7 +155,7 @@ Admins get a switch on their account page that turns the photo server on and off
 sudo 5reep4thy-com-admin make-admin someone@example.com
 ```
 
-`remove-admin` undoes it, and `users` shows who is one. Being an admin gives nothing else.
+`remove-admin` undoes it, and `users` shows who is one. Being an admin gives nothing else. The [admin page](#admin-page) is only for the root admin, who can also use the switch.
 
 This server only writes `on` or `off` to `/var/lib/5reep4thy-com-backend/photos-switch`. The `ormas.path` unit watches that file and does the rest, so the website needs no right to start or stop anything.
 
@@ -199,7 +221,7 @@ Looking after it:
 
 The laptop can email you when something needs attention:
 
-- **Website:** a failed or refused sign-in, an attempt to change files without signing in or to use the photo switch without being an admin, a change to an account, and internal errors.
+- **Website:** a failed or refused sign-in, an attempt to change files without signing in or to use the photo switch or the admin page without being allowed to, a change to an account, and internal errors.
 - **The machine:** failed SSH logins, wrong passwords for `sudo` (when none was right in the end) or at its screen, a service that crashed, a restart, running out of memory, and disk errors.
 
 To turn it on, after deploying:
@@ -295,18 +317,22 @@ node tests/moon_test.mjs
 ```bash
 node tests/moon_tasks_test.mjs
 ```
+```bash
+node tests/moon_station_test.mjs
+```
 
-The first two start a separate server on a temporary database, the second also a stand-in for Google. The third uses a stand-in log and mail server, so it sends no email. The last two play the game's server side with made-up players: first who gets in and what they may do, then every task, the aliens and the station. Needs Node 18 or newer and a finished build.
+The first two start a separate server on a temporary database, the second also a stand-in for Google. The third uses a stand-in log and mail server, so it sends no email. The next two play the game's server side with made-up players: first who gets in and what they may do, then every task, the aliens and the station. The last checks that every room of the station can be reached and that its walls have no holes. Needs Node 18 or newer and a finished build.
 
 ## Layout
 
-- `src/` server: `server` (HTTP), `static_files`, `accounts_api`, `files_api` (the shared folder), `releases` (published builds), `photos_api` (the photo server's switch), `api` (what those share), `google` (Google sign-in), `accounts` (email and password rules), `store` (SQLite), `crypto`
+- `src/` server: `server` (HTTP), `static_files`, `accounts_api`, `files_api` (the shared folder), `releases` (published builds), `photos_api` (the photo server's switch), `admin_api` (the admin page), `api` (what those share), `google` (Google sign-in), `accounts` (email and password rules), `store` (SQLite), `crypto`
 - `src/alerts.cpp` the separate program that emails critical events
-- `src/moon.cpp` the game's world on the server
+- `src/moon.cpp` the game's world on the server, `src/moon_stats.h` the achievements
 - `game/` the game itself: `shared/` (the terrain and the messages, used by the server too) and `src/` (graphics, movement, network)
 - `web/` homepage, with the about and contact sections; `sky.js` draws the scene in WebGL2, `phone.js` runs the sample phone
 - `web/releases/` published builds
 - `web/account/` sign-in and account page
+- `web/admin/` the root admin's page
 - `web/files/` the shared folder
-- `web/games/` the games page, and the game's page with its on-screen text, map and sound
+- `web/games/` the games page, and the game's page with its on-screen text, map, sound, radio and records
 - `deploy/` files for the laptop

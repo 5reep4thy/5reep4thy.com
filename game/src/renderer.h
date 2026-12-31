@@ -9,7 +9,8 @@
 
 struct Lamp {
     Vec3 at, to;
-    float cone = 0.9f, power = 1;  // the cosine of its half angle
+    float cone = 0.9f, power = 1;  // the cosine of its half angle; -2, with no `to`, shines all round
+    Vec3 color{1, 0.93f, 0.8f};
 };
 struct Beam {
     Vec3 at;

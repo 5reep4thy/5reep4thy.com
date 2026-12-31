@@ -1,6 +1,9 @@
 // The page around the game: the lobby, the text on top of the picture, keyboard, mouse and
 // touch. The game itself is C++, in game/src/.
 import { drawCompass, drawMap, drawMini, setRelief } from "/games/moon/chart.js";
+import * as radio from "/games/moon/radio.js";
+import * as station from "/games/moon/station.js";
+import { showRecords } from "/games/moon/records.js";
 import { play, setVolume, startSound, updateSound, zap } from "/games/moon/sound.js";
 
 const $ = (selector) => document.querySelector(selector);
@@ -24,6 +27,10 @@ const taskLook = {
   9: { name: "Recover the cargo", color: "#7ce4ff", how: "At the station. Bring the drifting crates into the hub." },
   10: { name: "Reset the breakers", color: "#ffcb66", how: "At the station. Each one stays on for a short while only." },
   11: { name: "Clear out the mites", color: "#94ffd6", how: "At the station. Shoot them all." },
+  12: { name: "Link the relays", color: "#ff8073", how: "Two sites. Each terminal shows the other site's order. Tell them, and take turns." },
+  13: { name: "Turn the keys", color: "#fff280", how: "Two sites. Count down, and turn both keys at the same moment, three times." },
+  14: { name: "Guide the crane", color: "#99e666", how: "Two sites. One moves the crane blind at A, the other says where to from B." },
+  15: { name: "Find the probes", color: "#bf99ff", how: "One reads the bearings at the post and guides the others to what is buried." },
 };
 // Touch controls are for phones and tablets, not for laptops whose screen can be touched as well.
 const phone = matchMedia("(pointer: coarse)").matches && !(Element.prototype.requestPointerLock && matchMedia("(any-pointer: fine)").matches && !/Android|Mobile/.test(navigator.userAgent));
@@ -39,6 +46,7 @@ function problem(text) {
 function stopWith(text) {
   ended = true;
   playing = false;
+  radio.end();
   document.exitPointerLock?.();
   for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
   $("#hud").hidden = true;
@@ -87,6 +95,7 @@ $("#join").addEventListener("submit", async (event) => {
     playing = true;
     if (!captured()) capture();
     game._moon_play();
+    radio.begin();
   } catch (error) {
     document.exitPointerLock?.();
     if (document.fullscreenElement) document.exitFullscreen();
@@ -116,8 +125,9 @@ const alarm = () => play([[880, 0], [660, 0.15], [880, 0.3], [660, 0.45]], 0.1);
 let shift = null, codeTimer = 0;
 const pylons = [["Red", "#ff5c54"], ["Blue", "#6fa8ff"], ["Green", "#5cf08c"], ["Yellow", "#ffd23f"]];
 // Seen only by whoever stands at the terminal. It comes twice a second for as long as they do.
-function showCode(list) {
+function showCode(list, text) {
   clearTimeout(codeTimer);
+  if (list) $("#code p").textContent = text;
   $("#code").hidden = !list;
   if (!list) return;
   $("#code ol").replaceChildren(...list.map((which) => {
@@ -126,6 +136,21 @@ function showCode(list) {
     return line;
   }));
   codeTimer = setTimeout(showCode, 1300);
+}
+// The same for whoever is at the survey post: how the others have to go.
+let bearingsTimer = 0;
+const ways = ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"];
+function showBearings(list) {
+  clearTimeout(bearingsTimer);
+  $("#bearings").hidden = !list;
+  if (!list) return;
+  $("#bearings ol").replaceChildren(...list.map(({ id, far: metres, way }) => {
+    const line = element("li", {}, element("b", {}, nameOf(id)), metres < 5 ? " is standing on it" : ` ${far(metres)} to the ${ways[way]}`);
+    line.style.setProperty("--mark", suits[crew.get(id)?.colour]);
+    return line;
+  }));
+  if (!list.length) $("#bearings ol").append(element("li", {}, "Nobody is out there yet"));
+  bearingsTimer = setTimeout(showBearings, 1300);
 }
 const nameOf = (id) => id === me ? "You" : crew.get(id)?.name ?? "Someone";
 
@@ -139,10 +164,12 @@ const receive = {
     if (!me) {
       notice("Welcome to the Moon");
       notice(phone ? "Follow the columns of light to the tasks" : "Follow the columns of light to the tasks. Rovers are parked behind the landing pad.", true, 9);
+      if (!phone) notice("Hold C to talk to the crew. Tab shows who is here.", true, 9);
     }
     if (!me && phone && innerHeight > innerWidth) notice("Turn your phone sideways to play", false, 9);
     me = id;
     showCode();
+    showBearings();
   },
   crew({ list }) {
     const before = crew;
@@ -151,11 +178,14 @@ const receive = {
       for (const [id, person] of crew) if (!before.has(id)) say(0, `${person.name} has landed.`);
       for (const [id, person] of before) if (!crew.has(id)) say(0, `${person.name} has left.`);
     }
+    radio.setCrew(list, me);
     $("#crew ul").replaceChildren(...list.sort((a, b) => b.score - a.score).slice(0, 12).map((person) => {
       const line = element("li", {}, person.id === me ? `${person.name} (you)` : person.name, element("small", {}, String(person.score)));
+      line.dataset.id = person.id;
       line.style.setProperty("--suit", suits[person.colour]);
       return line;
     }));
+    showRadio();
   },
   tasks({ level, done, needed, list }) {
     $("#base").textContent = phone ? `Level ${level} \u00b7 ${list.length} tasks` : `Base level ${level}`;
@@ -179,6 +209,12 @@ const receive = {
         : (task.kind === 8 || task.kind === 9) && (task.finished || task.workers) ? `${task.finished} of ${task.items} brought in.`
         : task.kind === 10 && task.workers ? `${task.workers} of ${task.needed} on at the same time.`
         : task.kind === 11 && task.needed ? `${task.workers} of ${task.needed} destroyed.`
+        : task.kind === 12 && task.workers > 1 ? (task.finished ? `${task.finished} of 6 pressed. Site ${task.finished % 2 ? "B" : "A"} is next.` : "Site A goes first. Tell the other site its order.")
+        : task.kind === 13 && task.workers > 1 ? `${Math.round(task.progress * 3)} of 3 rounds. Count down together.`
+        : task.kind === 14 && task.workers > 1 ? `${Math.round(task.progress * 3)} of 3 loads placed.`
+        : task.kind >= 12 && task.kind <= 14 && task.workers ? "Someone is at one site. The other needs someone too."
+        : task.kind === 15 && task.progress ? `${Math.round(task.progress * 3)} of 3 found.`
+        : task.kind === 15 && task.workers ? "Someone is at the post. Go out and ask them for the way."
         : task.kind === 5 && task.workers ? "The drill is running. Aliens are coming."
         : task.kind === 7 ? look.how
         : task.kind === 4 && task.loaded ? "Loaded. Drive it to the base."
@@ -243,15 +279,33 @@ const receive = {
       void flash.offsetWidth;  // starts the animation again
       flash.classList.add("on");
       play([[130, 0], [98, 0.06]], 0.14);
+    } else if (kind === 16) {
+      notice("The keys were not turned together. Start again.", true);
+      play([[196, 0], [147, 0.15]]);
+    } else if (kind === 17) {
+      notice({ 13: "Together!", 14: "The load is in place", 15: "A probe is found" }[tasks.get(which)?.kind] ?? "Done", true);
+      play([[523, 0], [784, 0.1]]);
     }
   },
+  achievement({ id, name }) {
+    if (id !== me) return say(0, `${nameOf(id)} earned \u201c${name}\u201d.`);
+    notice(`Achievement: ${name}`, false, 8);
+    play([[659, 0], [784, 0.1], [988, 0.2], [1319, 0.3]]);
+  },
+  things: station.changed,
+  used(what) { station.used(what, { me, nameOf, notice, say }); },
+  room({ room, name }) {
+    station.entered(room);
+    if (name && name !== receive.room.last) notice(receive.room.last = name, true, 3);
+  },
+  bearings({ list }) { showBearings(list); },
   sos({ id }) {
     if (id === me) return notice("SOS sent. Everyone sees where you are.", true);
     notice(`SOS from ${nameOf(id)}. Follow the red light.`, false, 8);
     alarm();
   },
   shift({ left, done, goal }) { shift = { end: performance.now() + left * 1000, done, goal }; },
-  code({ list }) { showCode(list); },
+  code({ task, list }) { showCode(list, tasks.get(task)?.kind === 12 ? "Tell the other site to press" : "Press in this order"); },
   fired() { zap(0.1); },
   shot() { zap(0.04); },
   bump({ speed }) {
@@ -268,24 +322,34 @@ const receive = {
 
 // ---- every frame ----
 
+const levers = ["North", "East", "South", "West"];
 const prompts = {
   1: () => "Hold to collect", 2: (n) => n > 1 ? `Hold to repair. ${n} people are on it` : "Hold to repair", 3: () => "Hold to load the pod",
   4: () => "Bring a rover close to load this", 5: () => "Drive the rover", 6: () => "Ride along", 7: () => "Get out",
   8: (n) => `${n} more ${n === 1 ? "circle needs" : "circles need"} someone`, 9: () => "Hold still",
   10: () => "Hold to run the generator", 11: () => "Hold to run the drill", 12: (n) => `Hold to press ${pylons[n - 1][0].toLowerCase()}`,
-  13: () => "Read this order out to the others", 14: (space) => space ? "Hold to grab the crate" : "Hold to pick up the power cell",
+  13: (relay) => relay ? "Tell the other site its order" : "Read this order out to the others", 14: (space) => space ? "Hold to grab the crate" : "Hold to pick up the power cell",
   15: (space) => space ? "Bring it into the hub" : "Carry it to the reactor", 16: (on) => on ? "Hold to keep this breaker on" : "Hold to switch the breaker on",
   17: (id) => `Hold to help ${nameOf(id)} up`, 18: () => "Give up and start again at the base", 19: () => "Ride the capsule down to the base",
   20: (taken) => taken ? "Ride along in the rocket" : "Board the rocket", 21: (pilot) => pilot ? `Go aboard the station. ${phone ? "Up" : "Space"} undocks` : "Go aboard the station",
   22: () => "The mast has no power. Someone has to run the generator", 23: (pilot) => pilot ? `Get out. ${phone ? "The stick" : "W"} takes off` : "Get out",
+  24: (on) => on ? "Turned. Now the other one!" : "Turn the key, together with the other site", 25: (way) => `Hold to move the load ${levers[way].toLowerCase()}`,
+  26: () => "Guide the others from here", 27: (guided) => guided ? "Hold to dig" : "Someone has to be at the survey post before you can dig",
+  28: (value) => station.things[value >> 4].does(value & 15), 29: () => `Stop looking. ${phone ? "The stick zooms" : "The wheel zooms, or W and S"}`, 30: () => "Throw the ball where you look",
 };
-const kinds = { 1: "task", 2: "landmark", 3: "person", 4: "rover", 5: "ping", 6: "base", 7: "item", 8: "alien", 9: "sos", 10: "pylon", 11: "station", 12: "helper", 13: "breaker" };
+const kinds = { 1: "task", 2: "landmark", 3: "person", 4: "rover", 5: "ping", 6: "base", 7: "item", 8: "alien", 9: "sos", 10: "pylon", 11: "station", 12: "helper", 13: "breaker", 14: "site", 15: "lever", 16: "thing" };
 const labels = new Map();
 let lastPrompt = "", view = null;
 
 const far = (metres) => metres >= 1000 ? `${(metres / 1000).toFixed(1)} km` : `${Math.round(metres)} m`;
 function describe(kind, id) {
   if (kind === "task") return tasks.get(id) && [taskLook[tasks.get(id).kind].name, taskLook[tasks.get(id).kind].color];
+  if (kind === "site") {
+    const look = taskLook[tasks.get(id >> 1)?.kind];
+    return look && [`${look.name}: ${id % 2 ? "B" : "A"}`, look.color];
+  }
+  if (kind === "thing") return [station.things[id >> 5].name, station.things[id >> 5].color];
+  if (kind === "lever") return [levers[id], taskLook[14].color];
   if (kind === "landmark") return id >= 100 ? ["Unknown signal", "#ffffff"] : [landmarks[id], "#c9d1e0"];
   if (kind === "person") return crew.get(id) && [crew.get(id).name, suits[crew.get(id).colour]];
   if (kind === "ping") return [`${nameOf(id)} pointed here`, suits[crew.get(id)?.colour] ?? "#ffffff"];
@@ -337,7 +401,7 @@ function show(frame, data) {
     const [text, color] = describe(kind, id) ?? [];
     if (text === undefined) continue;
     places.push({ kind, id, text, color, distance, x: data[i + 6], z: data[i + 7] });
-    const near = { rover: 120, person: 700, base: 1e9, landmark: 1e9, task: 1e9, ping: 1e9, item: 0, alien: 0, sos: 1e9, pylon: 90, station: 1e9, helper: 90, breaker: 200 }[kind];
+    const near = { rover: 120, person: 700, base: 1e9, landmark: 1e9, task: 1e9, ping: 1e9, item: 0, alien: 0, sos: 1e9, pylon: 90, station: 1e9, helper: 90, breaker: 200, site: 1e9, lever: 14, thing: 9 }[kind];
     if (!visible || distance > near || (kind === "base" && distance < 70) || (kind === "rover" && distance < 5)) continue;
     const key = kind + id;
     seen.add(key);
@@ -371,7 +435,7 @@ function show(frame, data) {
   if (mode !== show.mode) {
     show.mode = mode;
     if (mode === 3 && !show.flown) { show.flown = true; notice(phone ? "Push the stick up to climb. Then fly where you look. The eye shows the docking camera." : "Hold W to climb. Then the rocket flies where you look. The station is marked in blue.", true, 12); }
-    if (mode === 5) notice(phone ? "You float: fly where you look. The arrows go up and down." : "You float: W flies where you look, Space and Shift go up and down.", true, 8);
+    if (mode === 5) notice(phone ? "You float: fly where you look. The arrows go up and down. The way in is at the back of the hangar." : "You float: W flies where you look, Space and Shift go up and down. The way in is at the back of the hangar.", true, 8);
   }
   const pace = `${Math.round(speed * 3.6)} km/h`;
   if ($("#speed").textContent !== pace) $("#speed").textContent = pace;
@@ -379,7 +443,7 @@ function show(frame, data) {
   if (text !== lastPrompt) {
     lastPrompt = text;
     $("#prompt").hidden = !text;
-    $("#prompt").classList.toggle("info", [4, 8, 9, 13, 15, 22].includes(prompt));
+    $("#prompt").classList.toggle("info", [4, 8, 9, 13, 15, 22, 26].includes(prompt) || (prompt === 27 && !value));
     $("#prompt span").textContent = text;
   }
   $("#prompt progress").hidden = !progress;
@@ -432,7 +496,7 @@ function capture(again = true) {
   if (again) retry = setTimeout(() => { if (playing && !busy() && !captured()) capture(false); }, 1400);
   Promise.resolve($("#game").requestPointerLock?.()).catch(() => {});
 }
-function letGo() { firing = false; held.clear(); touchHeld.clear(); stopStick(); }
+function letGo() { firing = false; radio.press(false); held.clear(); touchHeld.clear(); stopStick(); }
 
 function openChat() {
   $("#chat form").hidden = false;
@@ -463,11 +527,13 @@ $("#chat input").addEventListener("blur", () => { if (typing()) closeChat(); });
 
 function open(dialog) {
   letGo();
+  if (dialog.id === "records") showRecords(dialog, element, suits);
+  if (dialog.id === "people") showPeople();
   document.exitPointerLock?.();
   dialog.showModal();
 }
 for (const dialog of document.querySelectorAll("dialog")) {
-  dialog.addEventListener("close", capture);
+  dialog.addEventListener("close", () => { if (!document.querySelector("dialog[open]")) capture(); });
   dialog.querySelector("[data-close]").addEventListener("click", () => dialog.close());
 }
 $("#map canvas").addEventListener("click", ({ offsetX, offsetY, target }) => {
@@ -480,16 +546,20 @@ addEventListener("keydown", (event) => {
     if (event.code === "Escape") closeChat();
     return;
   }
-  if (event.code === "KeyM" && $("#map").open) return $("#map").close();
+  for (const [code, id] of Object.entries({ KeyM: "map", KeyL: "records", Tab: "people" }))
+    if (event.code === code && !event.repeat && $("#" + id).open && !(code === "Tab" && $("#people").contains(document.activeElement) && document.activeElement !== $("#people"))) { event.preventDefault(); return $("#" + id).close(); }
   if (busy() || event.metaKey || event.ctrlKey || event.altKey) return;
   if (event.code === "Enter" || event.code === "KeyT") { event.preventDefault(); return openChat(); }
   if (event.code === "KeyM") return open($("#map"));
+  if (event.code === "KeyL") return open($("#records"));
+  if (event.code === "Tab") { event.preventDefault(); return open($("#people")); }
+  if (event.code === "KeyC") return radio.press(true);
   if (event.code === "Escape") return open($("#menu"));  // when the mouse was not captured
   if (["Space", "Tab", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.code)) event.preventDefault();
   if (!event.repeat) pressed |= presses[event.code] ?? 0;
   held.add(event.code);
 });
-addEventListener("keyup", (event) => held.delete(event.code));
+addEventListener("keyup", (event) => { held.delete(event.code); if (event.code === "KeyC") radio.press(false); });
 addEventListener("blur", letGo);
 
 // Escape frees the mouse without a key event, so that opens the menu.
@@ -597,6 +667,9 @@ if (phone) {
     });
   };
   holdable($("#prompt"), 4, 1);
+  const talk = $("#touch .talk");
+  talk.addEventListener("pointerdown", (event) => { event.preventDefault(); talk.setPointerCapture(event.pointerId); radio.press(true); });
+  talk.addEventListener("lostpointercapture", () => radio.press(false));
   const more = (open) => { $("#more").hidden = !open; $("#touch .more").setAttribute("aria-expanded", open); };
   $("#touch .more").addEventListener("click", () => more($("#more").hidden));
   for (const button of $("#touch").querySelectorAll("button[data-hold], button[data-press], button[data-do]")) {
@@ -644,6 +717,64 @@ function read(to) {
 $("#base").setAttribute("aria-expanded", !phone);
 $("#base").addEventListener("click", () => $("#base").setAttribute("aria-expanded", $("#base").getAttribute("aria-expanded") !== "true"));
 
+// ---- the radio ----
+
+radio.setUp({
+  link: {
+    talk(bytes) { game.HEAPU8.set(bytes, game._moon_speech()); game._moon_talk(); },
+    settings: (...message) => game._moon_radio(...message),
+    problem: (text) => notice(text, true, 9),
+  },
+  changed: showRadio,
+});
+// Who talks right now, and whom the player would reach.
+function showRadio() {
+  const { settings, speaking } = radio, reached = radio.reached(), some = settings.to !== "all";
+  const names = reached.length > 2 ? `${reached.length} friends` : reached.map(({ name }) => name).join(" and ");
+  const on = radio.talking() || radio.isPressed();
+  $("#radio p").textContent = settings.mic === "off" ? "Microphone off"
+    : some && !reached.length ? "None of your friends are here"
+    : (on ? "Talking to " : phone || settings.mic === "open" ? "Radio to " : "Hold C to talk to ") + (some ? names : "everyone");
+  $("#radio p").classList.toggle("on", on);
+  $("#touch .talk").classList.toggle("on", on);
+  $("#touch .talk").hidden = settings.mic !== "hold";
+  $("#radio ul").replaceChildren(...[...speaking].filter(([id]) => crew.has(id)).map(([id, onlySome]) => {
+    const line = element("li", {}, crew.get(id).name + (onlySome ? ", to friends" : ""));
+    line.style.setProperty("--suit", suits[crew.get(id).colour]);
+    return line;
+  }));
+  for (const line of $("#crew ul").children) line.classList.toggle("talks", speaking.has(Number(line.dataset.id)));
+  if ($("#people").open) showPeople();
+}
+function showPeople() {
+  const { settings } = radio, list = $("#people ul"), here = [...crew.values()].filter(({ id }) => id !== me);
+  const away = Object.entries(settings.friends).filter(([account]) => !here.some((person) => String(person.account) === account)).map(([account, name]) => ({ account, name }));
+  for (const name of ["mic", "to", "hear"]) $("#people form").elements[name].value = settings[name];
+  $("#people form").elements.volume.value = settings.volume;
+  $("#radio-trouble").textContent = radio.trouble;
+  $("#radio-trouble").hidden = !radio.trouble;
+  const key = JSON.stringify([here.map(({ account, name, colour }) => [account, name, colour]), away, settings.muted]);
+  if (list.dataset.key === key) return;  // built again only when needed, to keep the focus
+  list.dataset.key = key;
+  const box = (text, kept, { account, name }) => element("label", {}, element("input", { type: "checkbox", checked: account in kept, ariaLabel: `${text}: ${name}`,
+    onchange: ({ target }) => { if (target.checked) kept[account] = name; else delete kept[account]; radio.save(); } }), text);
+  list.replaceChildren(...[...here, ...away].map((person) => {
+    const line = element("li", {}, element("b", {}, person.name, person.id ? null : element("small", {}, " not here now")), box("Friend", settings.friends, person), person.id ? box("Mute", settings.muted, person) : null);
+    line.style.setProperty("--suit", suits[person.colour] ?? "transparent");
+    return line;
+  }));
+  if (!list.children.length) list.append(element("li", {}, "Nobody else is on the Moon right now."));
+}
+$("#people form").addEventListener("input", ({ target }) => {
+  if (!target.name) return;
+  radio.settings[target.name] = target.name === "volume" ? Number(target.value) : target.value;
+  radio.save();
+  if (target.name === "mic") radio.begin();
+});
+$("#people form").addEventListener("submit", (event) => event.preventDefault());
+for (const button of document.querySelectorAll("[data-open]"))
+  button.addEventListener("click", () => { $("#menu").close(); open($("#" + button.dataset.open)); });
+
 // ---- settings ----
 
 const setting = (id, use) => {
@@ -662,6 +793,7 @@ const page = {
   phone, read, show,
   fail: stopWith,
   loading: (part) => { $("#loading").value = part; },
+  voice: radio.receive,
   message: (message) => receive[message.type]?.(message),
   ready(relief, size) {
     setRelief(relief, size);

@@ -8,6 +8,9 @@ export function setVolume(value) {
   if (master) master.gain.setTargetAtTime(volume, context.currentTime, 0.05);
 }
 
+// For the radio, which has a volume of its own.
+export const audio = () => ({ context });
+
 export function startSound() {
   if (context) return context.resume();
   context = new AudioContext();

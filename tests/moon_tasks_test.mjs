@@ -199,11 +199,149 @@ part("the breakers have to be on together", "aj", async (a, b) => {
   await until("too late for the first, or done", () => done(a, 10)() || !find(a, 10).items[0].done, 16000);
   assert.ok(done(a, 10)() || find(a, 10).items[1].done);
 });
+part("inside the station: things change for everyone, only up close; the ball scores", "aj", async (a, b) => {
+  const inside = (p, x, y, z) => drift(p, x - 40, y + 1499, z - 500);  // so that the middle of the body is there
+  assert.ok(a.things.length === 20 && a.things.every((s) => s === 0));
+  await until("the ball", () => a.ball);
+  a.use(0);
+  await to_station(a, b);
+  a.use(0);  // the lights are on the command deck
+  a.use(99); a.use(255);
+  await sleep(200);
+  assert.deepEqual([a.used.length, a.things[0]], [0, 0]);
+  await Promise.all([inside(a, -3.5, -1.5, -76.5), inside(b, 0, -24, -40)]);
+  for (const state of [1, 2, 0]) {
+    a.use(0);
+    await until("the lights", () => b.things[0] === state);
+    await sleep(230);
+  }
+  await inside(a, 3.5, -1.5, -76.5);
+  a.use(1); a.use(1);
+  await until("the alarm", () => b.things[1] === 1);
+  await sleep(200);
+  assert.equal(b.used.filter(([, thing]) => thing === 1).length, 1, "twice at once counts once");
+  // Straight at the hoop on the right: a yaw of three quarters is +x.
+  const aim = (p) => { const s = Buffer.alloc(19); s.writeFloatLE(p.x, 0); s.writeFloatLE(p.y, 4); s.writeFloatLE(p.z, 8); s.writeUInt16LE(49152, 12); p.send(2, s); };
+  b.x = -42; await sleep(100); aim(b); await sleep(100);
+  assert.equal(a.used.filter(([, thing]) => thing === 200).length, 0);
+  // Back to the middle of the court, wherever the ball went when someone came close to it.
+  await until("the ball at rest", () => Math.hypot(...b.ball.slice(3)) < 0.5, 40000);
+  let goal = false;
+  for (let tries = 0; tries < 8 && !goal; tries++) {
+    const [x, y, z] = b.ball;
+    await drift(b, x - 1.8, y - 1, z);
+    aim(b); b.use(200);
+    await until("the throw", () => b.used.some(([id, thing, state]) => id === b.id && thing === 200 && !state));
+    goal = await until("a goal", () => b.used.find(([, thing, state]) => thing === 200 && state), 3500).catch(() => null);
+    if (!goal) await until("slower", () => Math.hypot(...b.ball.slice(3)) < 1.2, 30000);
+  }
+  if (goal) {
+    assert.deepEqual([goal[0], goal[2]], [b.id, 2]);
+    await until("the middle", () => Math.hypot(b.ball[0] + 40, b.ball[1] - 1476, b.ball[2] + 542) < 1.5);
+  } else assert.fail("no goal");
+  await until("the alarm to stop by itself", () => a.things[1] === 0, 14000);
+});
 part("mites swarm the station", "ak", async (a, b) => {
   await to_station(a, b);
-  const stops = [guard(a), guard(b), idle(a), idle(b)];
+  await drift(b, -40, 1499, -542);  // in the garden, where nothing gets at them
+  const stops = [guard(a), idle(a), idle(b)];
   await until("the task", done(a, 11), 60000);
+  assert.equal(b.events.filter((e) => e[0] === 15).length, 0, "bitten through a wall");
   assert.ok(a.events.some((e) => e[0] === 6 && e[2] === 3));
+  stops.forEach((stop) => stop());
+});
+
+
+// The missions for two places at once. Here p stands at A and q at B.
+const both = (p) => () => p.tasks.find((t) => t.kind > 11)?.workers === 2;
+part("each relay shows the other site's order, and the sites take turns", "l", async (a, b) => {
+  const task = find(a, 12), stops = [guard(a), guard(b)], now = () => a.tasks.find((t) => t.id === task.id);
+  await go(a, task.x, task.z);
+  stops.push(idle(a));
+  await until("a code", () => a.code);
+  await go(a, task.items[2].x, task.items[2].z);
+  await work(a, task, 2, () => a.events.some((e) => e[0] === 10), 1200).then(() => assert.fail("it counted alone"), () => {});
+  assert.equal(now().items.filter((i) => i.done).length, 0, "nobody is at the other site");
+  await go(b, task.items[1].x, task.items[1].z);
+  stops.push(idle(b));
+  await until("both", both(a));
+  await until("the other code", () => b.code);
+  const press = async (p, which, first) => {
+    const i = first + which - 1;
+    await go(p, task.items[i].x, task.items[i].z);
+    await work(p, task, i, () => done(a, 12)() || now()?.items[i].done, 4000);
+  };
+  // B out of turn.
+  const early = 5 + a.code.list[0] - 1;
+  await go(b, task.items[early].x, task.items[early].z);
+  await work(b, task, early, () => a.events.some((e) => e[0] === 10), 4000);
+  a.code = b.code = null;
+  await until("new codes", () => a.code && b.code);
+  for (let i = 0; i < 3; i++) {
+    await press(a, b.code.list[i], 2);
+    await press(b, a.code.list[i], 5);
+  }
+  await until("the task", done(a, 12));
+  assert.ok(a.earned.some(([id, name]) => id === a.id && name === "Long distance call"));
+  assert.ok(b.earned.some(([id, name]) => id === b.id && name === "First shift"));
+  stops.forEach((stop) => stop());
+});
+part("two keys count only when turned together", "m", async (a, b) => {
+  const task = find(a, 13), stops = [guard(a), guard(b)], count = (kind) => a.events.filter((e) => e[0] === kind).length;
+  await Promise.all([go(a, task.x, task.z), go(b, task.items[1].x, task.items[1].z)]);
+  stops.push(idle(a), idle(b));
+  await until("both", both(a));
+  const together = async () => {
+    const before = count(17);
+    await Promise.all([work(a, task, 0, () => count(17) > before, 5000), work(b, task, 1, () => count(17) > before, 5000)]);
+    await sleep(3300);
+  };
+  await together();
+  assert.ok(Math.abs(find(a, 13).progress - 85) < 3);
+  await work(a, task, 0, () => count(16), 4000);  // alone
+  await until("the start again", () => find(a, 13).progress === 0);
+  await sleep(3300);
+  await together(); await together(); await together();
+  await until("the task", done(a, 13));
+  stops.forEach((stop) => stop());
+});
+part("the crane is moved from one site and seen from the other", "n", async (a, b) => {
+  const task = find(a, 14), stops = [guard(a), guard(b)], now = () => a.tasks.find((t) => t.id === task.id);
+  await Promise.all([go(a, task.x, task.z), go(b, task.items[4].x, task.items[4].z)]);
+  stops.push(idle(b));
+  await until("both", both(a));
+  for (let load = 0; load < 3; load++) {
+    const placed = () => a.events.filter((e) => e[0] === 17).length > load;
+    while (!placed()) {
+      const { items } = now(), dx = items[5].x - items[4].x, dz = items[5].z - items[4].z;
+      if (Math.hypot(dx, dz) < 1.2) { stay(a); await sleep(100); continue; }
+      const lever = Math.abs(dx) > Math.abs(dz) ? (dx > 0 ? 1 : 3) : dz > 0 ? 2 : 0, axis = lever % 2 ? "x" : "z", from = Math.abs(lever % 2 ? dx : dz);
+      await work(a, task, lever, () => done(a, 14)() || Math.abs(now().items[5][axis] - now().items[4][axis]) < 0.7, from * 500 + 3000);
+      await sleep(250);
+    }
+  }
+  await until("the task", done(a, 14));
+  stops.forEach((stop) => stop());
+});
+part("only the survey post knows where the probes are", "o", async (a, b) => {
+  const task = find(a, 15), stops = [guard(a), guard(b)], probe = task.items[1];
+  await go(b, probe.x, probe.z);
+  await work(b, task, 1, () => find(b, 15).items[1].done, 3500).then(() => assert.fail("nobody was at the post"), () => {});
+  await go(b, probe.x, probe.z + 20);
+  stops.push(idle(b));
+  await go(a, task.x, task.z);
+  stops.push(idle(a));
+  const { list } = await until("bearings", () => a.bearings?.list.length && a.bearings);
+  assert.deepEqual([list[0].id, list[0].way], [b.id, 0], "the probe is to the north");
+  assert.ok(Math.abs(list[0].far - 20) < 3);
+  assert.equal(b.bearings, null);
+  stops.splice(2, 1)[0]();
+  for (const i of [1, 2, 3]) {
+    await go(b, task.items[i].x, task.items[i].z);
+    await work(b, task, i, () => done(b, 15)() || find(b, 15)?.items[i].done, 6000);
+  }
+  await until("the task", done(a, 15));
+  assert.ok(a.crew.find((c) => c.id === a.id).score >= 20 && b.crew.find((c) => c.id === b.id).score >= 20, "both have a share");
   stops.forEach((stop) => stop());
 });
 
@@ -215,7 +353,9 @@ await Promise.all(parts.filter(([name]) => !only || name.includes(only)).map(asy
   try {
     await sleep(i * 250);
     server = await serve(18110 + i, kinds);
-    const a = await join_in(server, "Ann"), b = await join_in(server, "Ben", 2);
+    const a = await join_in(server, "Ann");
+    assert.ok(a.tasks.every((t) => t.kind < 12), "a mission for two is open for one");
+    const b = await join_in(server, "Ben", 2);
     // Tasks are made for as many as there were when they opened.
     await until("two people", () => b.crew.length === 2);
     await run(a, b);

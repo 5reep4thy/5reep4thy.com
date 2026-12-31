@@ -1,5 +1,6 @@
 #include "accounts.h"
 #include "accounts_api.h"
+#include "admin_api.h"
 #include "api.h"
 #include "crypto.h"
 #include "files_api.h"
@@ -81,18 +82,24 @@ int serve(Store& store, const fs::path& data) {
         throw std::runtime_error("SITE_PASSWORD_LOGIN must be on or off");
     if (passwords == "off" && !google)
         throw std::runtime_error("SITE_PASSWORD_LOGIN=off needs Google sign-in, or nobody could sign in");
-    AccountsApi accounts(store, signup == "open", passwords == "on", std::move(google));
-    FilesApi files(accounts, env("SITE_FILES", (data / "files").c_str()));
+    const auto root_text = env("SITE_ROOT_ADMIN", "");
+    const auto root = root_text.empty() ? "" : accounts::normalize_email(root_text).value_or("");
+    if (root.empty() != root_text.empty()) throw std::runtime_error("SITE_ROOT_ADMIN is not a valid email address: " + root_text);
+    AccountsApi accounts(store, signup == "open", passwords == "on", std::move(google), root);
+    const fs::path shared = env("SITE_FILES", (data / "files").c_str());
+    FilesApi files(accounts, shared);
     std::optional<PhotosApi::Settings> photo_server;
     if (const auto file = env("SITE_PHOTOS_SWITCH", ""); !file.empty())
         photo_server = {file, env("SITE_PHOTOS_URL", "http://localhost:2283"), env_port("SITE_PHOTOS_PORT", "2283")};
-    PhotosApi photos(accounts, store, std::move(photo_server));
+    PhotosApi photos(accounts, std::move(photo_server));
     const Releases releases(env("SITE_RELEASES", (data / "releases").c_str()));
 
     const int threads = static_cast<int>(std::max(6u, std::thread::hardware_concurrency()));
     boost::asio::io_context io(threads);
     Moon moon(io, accounts, store);
+    AdminApi admin(accounts, store, shared, [&] { return moon.online(); });
     constexpr std::string_view files_prefix = "/api/files/";
+    constexpr std::string_view admin_prefix = "/api/admin/";
     constexpr std::string_view downloads_prefix = "/downloads/";
     const auto path_of = [](const RequestHeader& req) {
         const std::string_view target = req.target();
@@ -103,8 +110,10 @@ int serve(Store& store, const fs::path& data) {
     handlers.handle = [&](const Request& req) -> Reply {
         const auto path = path_of(req);
         if (path.starts_with(files_prefix)) return files.handle(req, path.substr(files_prefix.size()));
+        if (path.starts_with(admin_prefix)) return admin.handle(req, path.substr(admin_prefix.size()));
         if (path == "/api/photos") return photos.handle(req);
         if (path == "/api/moon") return moon.handle(req);
+        if (path == "/api/moon/board") return moon.board(req);
         if (path == "/api/releases") return releases.list(req);
         if (path.starts_with(downloads_prefix)) return releases.download(req, path.substr(downloads_prefix.size()));
         if (path.starts_with("/api/")) return accounts.handle(req, path.substr(5));

@@ -349,11 +349,12 @@ void Renderer::set_light(const Program& p) const {
     const int n = std::min(static_cast<int>(lamps_.size()), 6);
     p.set("lamps", n);
     if (!n) return;
-    Vec3 at[6], to[6];
+    Vec3 at[6], to[6], color[6];
     float shape[12];
-    for (int i = 0; i < n; ++i) at[i] = lamps_[i].at - eye_, to[i] = lamps_[i].to, shape[i * 2] = lamps_[i].cone, shape[i * 2 + 1] = lamps_[i].power;
+    for (int i = 0; i < n; ++i) at[i] = lamps_[i].at - eye_, to[i] = lamps_[i].to, color[i] = lamps_[i].color, shape[i * 2] = lamps_[i].cone, shape[i * 2 + 1] = lamps_[i].power;
     glUniform3fv(p.at("lampAt"), n, &at[0].x);
     glUniform3fv(p.at("lampTo"), n, &to[0].x);
+    glUniform3fv(p.at("lampColor"), n, &color[0].x);
     glUniform2fv(p.at("lampShape"), n, shape);
 }
 

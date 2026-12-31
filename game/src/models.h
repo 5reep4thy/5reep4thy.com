@@ -64,7 +64,8 @@ enum Id {
     flag,
     gun, bolt, stalker, stalker_leg, stalker_shin, mite, nest,  // fighting; a bolt is 1 long and 1 across
     generator, drill, terminal, pylon, cell, reactor, breaker, crate,  // more tasks
-    rocket, station, station_ring,
+    rocket, station, station_ring, station_inside, station_lights,
+    globe, moon_ball, court_ball, station_hoop, plant, berries, bell,  // what moves in there
     lander, probe, monolith, crystals, wreck, old_dish, arch, columns, mirror, buried, lookout, giant,  // landmarks
     count
 };

@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <charconv>
 #include <cstdlib>
+#include <deque>
 #include <iostream>
+#include <mutex>
 
 namespace api {
 
@@ -71,8 +73,28 @@ std::string percent_encode(std::string_view text) {
     return out;
 }
 
+namespace {
+
+constexpr std::size_t kKeptLines = 200;
+std::mutex kept_mutex;
+std::deque<Line> kept;
+
+void keep(const std::string& text, bool alert) {
+    std::lock_guard lock(kept_mutex);
+    kept.push_back({std::time(nullptr), alert, text});
+    if (kept.size() > kKeptLines) kept.pop_front();
+}
+
+}  // namespace
+
 void log(const std::string& line) {
+    keep(line, false);
     std::cout << line + '\n' << std::flush;
+}
+
+std::vector<Line> recent() {
+    std::lock_guard lock(kept_mutex);
+    return {kept.begin(), kept.end()};
 }
 
 void alert(const std::string& line) {
@@ -80,7 +102,8 @@ void alert(const std::string& line) {
     static const std::string level = std::getenv("JOURNAL_STREAM") ? "<4>" : "";
     auto clean = line;
     std::replace_if(clean.begin(), clean.end(), [](unsigned char c) { return c < ' ' || c == 127; }, '?');
-    log(level + clean);
+    keep(clean, true);
+    std::cout << level + clean + '\n' << std::flush;
 }
 
 std::string visitor(const RequestHeader& req) { return req[kVisitor]; }

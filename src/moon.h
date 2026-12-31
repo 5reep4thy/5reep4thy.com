@@ -15,6 +15,7 @@
 // what they send and passes it on. It does nothing while nobody plays.
 //   GET  /api/moon       how many are playing, and the visitor's own player if signed in
 //   POST /api/moon       {"name", "colour"} creates or changes the visitor's player
+//   GET  /api/moon/board the highest scores, and the visitor's own achievements; signed in only
 //   GET  /api/moon/play  the WebSocket; see game/shared/protocol.h
 class Moon {
 public:
@@ -22,6 +23,8 @@ public:
     ~Moon();
 
     Response handle(const Request& req);
+    Response board(const Request& req);
+    int online() const;
     std::variant<Response, SocketEvents> join(const RequestHeader& req);
 
 private:

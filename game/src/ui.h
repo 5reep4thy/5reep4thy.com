@@ -19,14 +19,15 @@ enum Pressed { use = 1, lamp = 2, camera = 4, wave = 8, point_out = 16, sos = 32
 
 // What the player can do right now with the use key.
 enum class Prompt { none, collect, repair, load, bring_rover, drive, ride, leave, wait_for_others, hold_still,
-                    generator, run_drill, press_pylon, read_code, take, bring, flip, revive, down, capsule, board, aboard, wait_for_power, landed };
+                    generator, run_drill, press_pylon, read_code, take, bring, flip, revive, down, capsule, board, aboard, wait_for_power, landed,
+                    turn_key, lever, guide, dig, thing, stop_looking, ball };
 
 struct Frame {
     float oxygen, fuel, speed, heading, x, z, mode, prompt, prompt_value, progress;
     float jet, motor, steps, effort, connected, labels;
     float health, down, target, up, port, closing, angle, side;  // port: how far, or -1; angle in radians
 };
-enum class Kind { task = 1, landmark, person, rover, ping, base, item, alien, sos, pylon, station, helper, breaker };
+enum class Kind { task = 1, landmark, person, rover, ping, base, item, alien, sos, pylon, station, helper, breaker, site, lever, thing };
 struct Label {
     float kind, id, screen_x, screen_y, distance, visible, x, z;
 };
@@ -37,6 +38,7 @@ void show(const Frame& frame, const Label* labels);
 void loading(float part);
 void ready(const std::uint8_t* relief, int size);
 void message(const char* json);
+void voice(int id, bool only_some, const char* speech, int size);
 bool on_phone();
 
 }  // namespace ui

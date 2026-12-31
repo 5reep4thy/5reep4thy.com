@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Admin</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/admin/admin.css">
+  <script type="module" src="/backdrop.js"></script>
+  <script type="module" src="/admin/admin.js"></script>
+</head>
+<body class="admin">
+  <canvas id="sky" aria-hidden="true"></canvas>
+
+  <header class="bar">
+    <a class="brand" href="/"><img src="/favicon.svg" alt="" width="30" height="30">5reep4thy</a>
+    <nav><a href="/account/">Account</a></nav>
+  </header>
+
+  <main>
+    <h1>Admin</h1>
+    <p id="notice" role="status" hidden></p>
+
+    <div id="content" hidden>
+      <section aria-labelledby="server-title">
+        <h2 id="server-title">Server</h2>
+        <dl id="server"></dl>
+      </section>
+
+      <section aria-labelledby="people-title">
+        <h2 id="people-title">People</h2>
+        <form id="add">
+          <label>Email <input name="email" type="email" maxlength="254" autocomplete="off" required></label>
+          <button class="primary">Add person</button>
+        </form>
+        <p class="form-error" role="alert" hidden></p>
+        <ul id="people"></ul>
+      </section>
+
+      <section aria-labelledby="events-title">
+        <h2 id="events-title">Since the server started</h2>
+        <label class="toggle"><input type="checkbox" id="only-alerts"> Only what needs attention</label>
+        <ol id="events"></ol>
+      </section>
+    </div>
+  </main>
+
+  <dialog id="password" aria-labelledby="password-title">
+    <h2 id="password-title">New password</h2>
+    <p>For <strong id="password-for"></strong>. It is shown only now. Pass it on privately, and ask them to change it.</p>
+    <p id="password-off" hidden>Passwords are switched off right now, so it does not work yet. They sign in with the Google account of that email.</p>
+    <p><code id="password-text"></code></p>
+    <p class="actions"><button type="button" class="primary" id="copy">Copy</button> <button type="button" class="secondary" id="done">Done</button></p>
+  </dialog>
+</body>
+</html>

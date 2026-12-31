@@ -36,7 +36,10 @@ function showSettings(email) {
   $("#email").textContent = email;
   $("#password").elements.username.defaultValue = email; // tells password managers which account
   $("#photos").hidden = true;
+  $("#to-admin").hidden = true;
   loadPhotos();
+  loadDevices();
+  api("session").then(({ root }) => { $("#to-admin").hidden = !root; }).catch(() => {});
 }
 
 function notice(message = "") {
@@ -86,6 +89,7 @@ onSubmit("signup", async ({ email, password, repeat }) => {
 onSubmit("password", async ({ current, password, repeat }) => {
   await api("password", { password: current.value, newPassword: matching(password, repeat) });
   $("#password").reset();
+  loadDevices();
   notice("Password changed. Other devices were signed out.");
 });
 
@@ -101,6 +105,51 @@ onSubmit("delete", async ({ current }) => {
   show("login");
   notice("Account deleted.");
 });
+
+// Where this account is signed in.
+const day = (seconds) => new Date(seconds * 1000).toLocaleDateString([], { day: "numeric", month: "long" });
+function showDevices({ devices }) {
+  $("#devices ul").replaceChildren(...devices.map(({ id, name, createdAt, lastUsed, current }) => {
+    const line = document.createElement("li"), text = document.createElement("div"), title = document.createElement("strong"), when = document.createElement("p");
+    title.textContent = name;
+    // The server notes the time of use once an hour.
+    const used = Date.now() / 1000 - lastUsed < 7200 ? "used in the last two hours" : `last used ${day(lastUsed)}`;
+    when.textContent = current ? `This device, signed in ${day(createdAt)}` : `Signed in ${day(createdAt)}, ${used}`;
+    text.append(title, when);
+    line.append(text);
+    if (!current) {
+      const button = document.createElement("button");
+      Object.assign(button, { type: "button", className: "quiet", textContent: "Sign out", ariaLabel: `Sign out ${name}` });
+      button.addEventListener("click", () => endDevices(button, { id }, `${name} is signed out.`));
+      line.append(button);
+    }
+    return line;
+  }));
+  $("#end-others").hidden = devices.length < 3;  // with only one other, its own button does
+}
+async function loadDevices() {
+  $("#devices ul").replaceChildren();
+  $("#end-others").hidden = true;
+  formError($("#devices"), "");
+  try {
+    showDevices(await api("devices"));
+  } catch (error) {
+    formError($("#devices"), error.message);
+  }
+}
+async function endDevices(button, which, said) {
+  button.disabled = true;
+  formError($("#devices"), "");
+  try {
+    showDevices(await api("devices", which));
+    notice(said);
+  } catch (error) {
+    formError($("#devices"), error.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+$("#end-others").addEventListener("click", ({ target }) => endDevices(target, { others: true }, "All other devices are signed out."));
 
 // The switch for the photo server, which only admins get to see.
 let photosTimer, photosSince = 0;

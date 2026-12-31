@@ -408,6 +408,97 @@ test("photos: only an admin can use the switch, and it shows whether the server 
   await stop();
   await start();
 });
+test("devices: listed for their owner only, and signed out one by one or all at once", async () => {
+  const agents = { "Chrome on Windows": "Mozilla/5.0 (Windows NT 10.0) Chrome/140.0 Safari/537.36", "Safari on iPhone": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Version/18.0 Mobile Safari/604.1", "Unknown device": "<b>curl</b>" };
+  await a.call("devices", { others: true });
+  const more = [];
+  for (const agent of Object.values(agents)) {
+    const one = browser();
+    await one.call("login", { email, password }, { "X-Site": "1", "user-agent": agent });
+    more.push(one);
+  }
+  const { devices } = await a.call("devices");
+  assert.deepEqual(devices.filter((d) => !d.current).map((d) => d.name).sort(), Object.keys(agents).sort());
+  assert.equal(devices.filter((d) => d.current).length, 1);
+  assert.ok(!JSON.stringify(devices).includes(a.cookie.split("=")[1]));
+  assert.equal((await browser().call("devices")).status, 401);
+  const c = browser();
+  await c.call("login", { email: "friend@example.com", password });
+  const phone = devices.find((d) => d.name === "Safari on iPhone");
+  assert.equal((await c.call("devices", { id: phone.id })).status, 404, "not theirs");
+  assert.equal((await a.call("devices", { id: phone.id }, {})).status, 403, "no X-Site header");
+  assert.equal((await a.call("devices", { id: devices.find((d) => d.current).id })).status, 400);
+  for (const body of [{}, { others: "yes" }, { id: 5 }]) assert.equal((await a.call("devices", body)).status, 400);
+  assert.equal((await a.call("devices", { id: phone.id })).devices.length, 3);
+  assert.deepEqual(await Promise.all(more.map(async (one) => (await one.call("session")).signedIn)), [true, false, true]);
+  assert.equal((await a.call("devices", { others: true })).devices.length, 1);
+  assert.equal((await more[0].call("session")).signedIn, false);
+  assert.equal((await c.call("session")).signedIn, true, "someone else's stay");
+});
+test("admin page: only for the root admin, whose email nobody else can take", async () => {
+  const boss = "boss@example.com", root = browser(), c = browser();
+  await stop();
+  await start({ SITE_ROOT_ADMIN: "Boss@Example.com", SITE_SIGNUP: "open" });
+  assert.equal((await browser().call("signup", { email: boss, password })).status, 409);
+  assert.equal((await a.call("email", { email: boss, password })).status, 409);
+  assert.equal((await a.call("session")).root, false);
+  // Someone who took the email before it was named here is not the root admin either.
+  await stop();
+  await start({ SITE_SIGNUP: "open" });
+  assert.equal((await c.call("signup", { email: boss, password })).status, 201);
+  await stop();
+  await start({ SITE_ROOT_ADMIN: boss });
+  assert.equal((await c.call("session")).root, false);
+  assert.equal((await c.call("admin/overview")).status, 403);
+  assert.equal(admin(["delete-user", boss]).status, 0);
+  assert.equal(admin(["add-user", boss], `${password}\n${password}\n`).status, 0);
+
+  assert.equal((await browser().call("admin/overview")).status, 401);
+  admin(["make-admin", email]);
+  assert.equal((await a.call("admin/overview")).status, 403, "an ordinary admin");
+  assert.equal((await a.call("admin/add", { email: "x@example.com" })).status, 403);
+  await logged(`admin change refused: ${email} is not the root admin, from 127.0.0.1`);
+  assert.equal((await root.call("login", { email: boss, password })).status, 200);
+  assert.equal((await root.call("session")).root, true);
+  const people = async () => (await root.call("admin/overview")).people;
+  const list = await people(), pat = list.find((p) => p.email === email), self = list.find((p) => p.email === boss);
+  assert.deepEqual([self.root, pat.root, pat.admin, pat.devices > 0], [true, false, true, true]);
+  assert.equal(list.filter((p) => p.root).length, 1);
+  const overview = await root.call("admin/overview");
+  assert.doesNotMatch(JSON.stringify(overview), /scrypt|password_hash|"hash/i);
+  assert.ok(overview.events.some((e) => e.alert && e.text.startsWith("admin change refused")));
+  assert.ok(overview.server.diskFree > 0);
+
+  assert.equal((await root.call("admin/add", { email: "guest@example.com" }, {})).status, 403, "no X-Site header");
+  assert.equal((await root.call("admin/add", { email: "nonsense" })).status, 400);
+  const added = await root.call("admin/add", { email: "Guest@Example.com" }), guest = browser();
+  assert.equal(added.status, 201);
+  assert.equal((await root.call("admin/add", { email: "guest@example.com" })).status, 409);
+  assert.equal((await guest.call("login", { email: "guest@example.com", password: added.password })).status, 200);
+  const { id } = (await people()).find((p) => p.email === "guest@example.com");
+  assert.equal((await root.call("admin/sign-out", { id })).status, 200);
+  assert.equal((await guest.call("session")).signedIn, false);
+  const reset = await root.call("admin/password", { id });
+  assert.equal((await guest.call("login", { email: "guest@example.com", password: added.password })).status, 403);
+  assert.equal((await guest.call("login", { email: "guest@example.com", password: reset.password })).status, 200);
+  assert.ok(!log.includes(added.password) && !log.includes(reset.password));
+  assert.equal((await root.call("admin/admin", { id, on: true })).status, 200);
+  assert.equal((await people()).find((p) => p.id === id).admin, true);
+  assert.equal((await guest.call("admin/overview")).status, 403);
+  assert.equal((await root.call("admin/delete", { id, email: "other@example.com" })).status, 409);
+  assert.equal((await root.call("admin/delete", { id, email: "guest@example.com" })).status, 200);
+  assert.equal((await guest.call("session")).signedIn, false);
+  assert.equal((await root.call("admin/delete", { id, email: "guest@example.com" })).status, 404);
+  for (const what of ["delete", "password", "admin"]) assert.equal((await root.call("admin/" + what, { id: self.id, email: boss, on: false })).status, 400, what);
+  assert.equal((await root.call("email", { email: "else@example.com", password })).status, 403);
+  assert.equal((await root.call("delete-account", { password })).status, 403);
+  await logged(`account deleted: guest@example.com by ${boss} from 127.0.0.1`);
+  admin(["remove-admin", email]);
+  assert.equal(admin(["delete-user", boss]).status, 0);
+  await stop();
+  await start();
+  assert.equal((await a.call("session")).root, false);
+});
 test("guessing is limited per email, also in parallel, without blocking others", async () => {
   const target = "target@example.com";
   let allowed = 0;

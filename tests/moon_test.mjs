@@ -2,6 +2,7 @@
 // to do in the game is tested in moon_tasks_test.mjs.
 //   node tests/moon_test.mjs   (Node 18 or newer, after building; needs a C++ compiler)
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { account, go, guard, heights, open, serve, sleep, stay, until, work } from "./moon_client.mjs";
 
 const tests = [];
@@ -52,6 +53,54 @@ test("chat is passed on, cleaned and limited", async () => {
   for (let i = 0; i < 20; i++) b.say("spam " + i);
   await sleep(300);
   assert.ok(a.chats.length >= 4 && a.chats.length <= 8, `${a.chats.length} got through`);
+});
+test("the radio reaches those it is meant for, and only them", async () => {
+  await cat.call("moon", { name: "Cat Three", colour: 3 });
+  const c = await open(cat);
+  await until("three", () => a.crew.length === 3 && c.crew.length === 3 && b.crew.length === 3);
+  const heard = async (from, speech) => {
+    for (const p of [a, b, c]) p.voices.length = 0;
+    from.talk(speech);
+    await sleep(120);
+    return [a, b, c].map((p) => p.voices.length).join("");
+  };
+  assert.equal(await heard(a), "000", "nobody is reached before the page says who");
+  a.radio(null);
+  const speech = randomBytes(244);
+  assert.equal(await heard(a, speech), "011");
+  assert.deepEqual([b.voices[0].id, b.voices[0].some, Buffer.compare(b.voices[0].speech, speech)], [a.id, 0, 0]);
+  a.radio([c.id]);
+  assert.equal(await heard(a), "001");
+  assert.equal(c.voices[0].some, 1);
+  a.radio(null); b.radio(null, null, [a.id]);
+  assert.equal(await heard(a), "001", "b has muted a");
+  b.radio(null, [c.id]);
+  assert.equal(await heard(a), "001", "b hears only c");
+  c.radio(null);
+  assert.equal(await heard(c), "110");
+  b.radio(null);
+  for (const size of [0, 243, 245, 900]) assert.equal(await heard(a, Buffer.alloc(size)), "000", String(size));
+  b.voices.length = 0;
+  for (let i = 0; i < 60; i++) a.talk();
+  await sleep(200);
+  assert.ok(b.voices.length >= 25 && b.voices.length <= 36, `${b.voices.length} pieces at once`);
+  // Someone who takes the place of a friend who left must not be taken for them.
+  a.radio([c.id]);
+  const place = c.id;
+  c.leave();
+  await until("the place", () => a.crew.length === 2);
+  const dan = await account(server.SITE, "dan");
+  await dan.call("moon", { name: "Dan Four", colour: 4 });
+  const d = await open(dan);
+  await until("dan", () => d.id === place);
+  await sleep(1600);
+  a.talk();
+  await sleep(150);
+  assert.equal(d.voices.length, 0);
+  assert.doesNotMatch(server.log, /voice|radio/);
+  d.leave();
+  await until("two again", () => a.crew.length === 2);
+  assert.equal(a.closed, false);
 });
 test("impossible positions and broken messages are refused", async () => {
   const was = b.people.get(a.id), at = [a.x, a.z];
@@ -112,6 +161,17 @@ test("score and progress survive a restart", async () => {
   const { player } = await ann.call("moon");
   assert.equal(player.name, "Ann One");
   assert.ok(player.score >= 10);
+  assert.equal((await fetch(server.SITE + "/api/moon/board")).status, 401);
+  const board = await ann.call("moon/board");
+  assert.deepEqual(board.leaders.map((l) => l.score), board.leaders.map((l) => l.score).sort((x, y) => y - x));
+  const mine = board.leaders.find((l) => l.you);
+  assert.deepEqual([mine.name, mine.score, mine.tasks], ["Ann One", player.score, 1]);
+  assert.equal(board.leaders.filter((l) => l.you).length, 1);
+  assert.ok(!board.leaders.some((l) => l.name === "Dan Four"), "no score, no place");
+  assert.equal((await account(server.SITE, "eve").then((eve) => eve.call("moon/board"))).leaders.some((l) => l.you), false);
+  assert.equal(board.achievements.find((x) => x.name === "First shift").count, 1);
+  assert.equal(mine.achievements, board.achievements.filter((x) => x.count >= x.goal).length);
+  assert.doesNotMatch(JSON.stringify(board), /@/);
   const back = await open(ann);
   await until("the count", () => back.done === 1);
   await until("the mast", () => back.built.length === 1);

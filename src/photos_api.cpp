@@ -59,8 +59,8 @@ bool answers(std::uint16_t port) {
 
 }  // namespace
 
-PhotosApi::PhotosApi(AccountsApi& accounts, Store& store, std::optional<Settings> settings)
-    : accounts_(accounts), store_(store), settings_(std::move(settings)) {}
+PhotosApi::PhotosApi(AccountsApi& accounts, std::optional<Settings> settings)
+    : accounts_(accounts), settings_(std::move(settings)) {}
 
 Response PhotosApi::state() const {
     return api::reply(http::status::ok, {{"on", switched_on(settings_->switch_file)},
@@ -75,7 +75,7 @@ Response PhotosApi::handle(const Request& req) {
     if (changing && req["X-Site"] != "1") return error(http::status::forbidden, "Missing X-Site header.");
     const auto user = accounts_.signed_in_user(req);
     if (!user) return error(http::status::unauthorized, "Sign in first.");
-    if (!store_.is_admin(user->id)) {
+    if (!accounts_.is_admin(*user)) {
         if (changing) api::alert("photo server switch refused: " + user->email + " is not an admin, from " + api::visitor(req));
         return error(http::status::forbidden, "Only an admin can do that.");
     }

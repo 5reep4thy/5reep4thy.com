@@ -41,10 +41,18 @@ class AccountsApi {
 public:
     // Without settings for Google there is no "Continue with Google". Without passwords it is
     // the only way in, and everything that asks for a password is refused.
-    AccountsApi(Store& store, bool signup_open, bool passwords, std::optional<GoogleSignIn::Settings> google);
+    // `root` is the email of the one root admin, or empty for none.
+    AccountsApi(Store& store, bool signup_open, bool passwords, std::optional<GoogleSignIn::Settings> google, std::string root);
 
     Response handle(const Request& req, std::string_view path);
     std::optional<User> signed_in_user(const RequestHeader& req);
+    // The root admin runs the admin page. The account counts only while it has the email the owner
+    // of the site gave it: anyone can change their own email to any other.
+    bool is_root(const User& user);
+    bool is_admin(const User& user) { return is_root(user) || store_.is_admin(user.id); }
+    bool passwords() const { return passwords_; }
+    bool signup_open() const { return signup_open_; }
+    bool google() const { return google_.has_value(); }
 
 private:
     Response session(const Request& req);
@@ -52,6 +60,8 @@ private:
     Response login(const Request& req);
     Response logout(const Request& req);
     Response finish_google(const Request& req);
+    Response devices(const Request& req, const User& user);
+    Response end_devices(const Request& req, const User& user);
     Response change_password(const Request& req, const User& user);
     Response change_email(const Request& req, const User& user);
     Response delete_account(const Request& req, const User& user);
@@ -66,6 +76,7 @@ private:
     Store& store_;
     const bool signup_open_;
     const bool passwords_;
+    const std::string root_;
     const std::string decoy_hash_;  // checked for unknown emails, so both take equally long
     std::optional<GoogleSignIn> google_;
     GuessLimiter guesses_;

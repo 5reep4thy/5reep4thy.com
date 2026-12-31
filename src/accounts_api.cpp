@@ -5,6 +5,7 @@
 #include "crypto.h"
 
 #include <algorithm>
+#include <initializer_list>
 #include <stdexcept>
 #include <utility>
 
@@ -67,6 +68,22 @@ std::string cookie_header(const RequestHeader& req, const std::string& token) {
     return cookie;
 }
 
+// What to call a browser, from its user agent. Only words from here, never the visitor's own text.
+std::string device_name(std::string_view agent) {
+    const auto pick = [&](std::initializer_list<std::pair<std::string_view, const char*>> names) -> std::string {
+        for (const auto& [mark, name] : names)
+            if (agent.find(mark) != std::string_view::npos) return name;
+        return {};
+    };
+    // In this order, as most of them claim to be some of those after them.
+    const auto browser = pick({{"Edg", "Edge"}, {"OPR/", "Opera"}, {"SamsungBrowser/", "Samsung Internet"}, {"Firefox/", "Firefox"},
+                               {"FxiOS/", "Firefox"}, {"CriOS/", "Chrome"}, {"Chrome/", "Chrome"}, {"Safari/", "Safari"}});
+    const auto system = pick({{"iPhone", "iPhone"}, {"iPad", "iPad"}, {"Android", "Android"}, {"Windows", "Windows"},
+                              {"CrOS", "ChromeOS"}, {"Mac OS X", "Mac"}, {"Linux", "Linux"}});
+    if (browser.empty()) return system;
+    return system.empty() ? browser : browser + " on " + system;
+}
+
 struct Release {
     std::counting_semaphore<2>& semaphore;
     ~Release() { semaphore.release(); }
@@ -116,8 +133,8 @@ long GuessLimiter::pause(const std::string& email) {
     return std::max<long>(0, static_cast<long>(left.count()));
 }
 
-AccountsApi::AccountsApi(Store& store, bool signup_open, bool passwords, std::optional<GoogleSignIn::Settings> google)
-    : store_(store), signup_open_(signup_open && passwords), passwords_(passwords),
+AccountsApi::AccountsApi(Store& store, bool signup_open, bool passwords, std::optional<GoogleSignIn::Settings> google, std::string root)
+    : store_(store), signup_open_(signup_open && passwords), passwords_(passwords), root_(std::move(root)),
       decoy_hash_(crypto::hash_password(crypto::random_hex(16))) {
     if (google) google_.emplace(std::move(*google));
 }
@@ -125,6 +142,10 @@ AccountsApi::AccountsApi(Store& store, bool signup_open, bool passwords, std::op
 Response AccountsApi::handle(const Request& req, std::string_view path) {
     try {
         if (req.method() == http::verb::get && path == "session") return session(req);
+        if (req.method() == http::verb::get && path == "devices") {
+            const auto user = signed_in_user(req);
+            return user ? devices(req, *user) : error(http::status::unauthorized, "Sign in first.");
+        }
         if (req.method() == http::verb::get && google_ && google_->available(req)) {
             if (path == "google") return google_->start(req);
             if (path == "google/callback") return finish_google(req);
@@ -147,6 +168,7 @@ Response AccountsApi::handle(const Request& req, std::string_view path) {
 
         const auto user = signed_in_user(req);
         if (!user) return error(http::status::unauthorized, "Sign in first.");
+        if (path == "devices") return end_devices(req, *user);
         if (path == "password") return change_password(req, *user);
         if (path == "email") return change_email(req, *user);
         if (path == "delete-account") return delete_account(req, *user);
@@ -160,7 +182,8 @@ Response AccountsApi::session(const Request& req) {
     if (const auto user = signed_in_user(req))
         return reply(http::status::ok,
                      {{"signedIn", true}, {"email", user->email}, {"createdAt", user->created_at},
-                      {"google", google_ && google_->available(req)}, {"passwords", passwords_}});
+                      {"google", google_ && google_->available(req)}, {"passwords", passwords_},
+                      {"root", is_root(*user)}});
     return reply(http::status::ok, {{"signedIn", false}, {"signupOpen", signup_open_},
                                     {"google", google_ && google_->available(req)}, {"passwords", passwords_}});
 }
@@ -187,7 +210,7 @@ Response AccountsApi::signup(const Request& req) {
         if (++signups_this_hour_ > kSignupsPerHour || store_.user_count() >= kMaxUsers)
             return error(http::status::too_many_requests, "Too many new accounts right now. Try again later.");
     }
-    if (store_.user_by_email(email)) return taken();
+    if (store_.user_by_email(email) || email == root_) return taken();  // only the owner can add the root admin
     if (!store_.create_user(email, crypto::hash_password(password), false)) return taken();
     const auto user = store_.user_by_email(email);
     if (!user) return busy();
@@ -247,7 +270,9 @@ Response AccountsApi::change_email(const Request& req, const User& user) {
     const auto body = parse_body(req);
     const auto email = email_field(body);
     return with_password(req, "email change", user, user.email, text_field(body, "password"), kWrongCurrent, [&] {
-        if (!store_.set_email(user.id, email))
+        if (is_root(user))
+            return error(http::status::forbidden, "The root admin's email is part of the server's settings, so it cannot be changed here.");
+        if (email == root_ || !store_.set_email(user.id, email))
             return error(http::status::conflict, "That email already has an account.");
         alert("email changed: " + user.email + " is now " + email + " from " + api::visitor(req));
         return reply(http::status::ok, {{"email", email}});
@@ -257,12 +282,42 @@ Response AccountsApi::change_email(const Request& req, const User& user) {
 Response AccountsApi::delete_account(const Request& req, const User& user) {
     const auto password = text_field(parse_body(req), "password");
     return with_password(req, "account deletion", user, user.email, password, kWrongCurrent, [&] {
+        if (is_root(user)) return error(http::status::forbidden, "The root admin's account can only be deleted on the server itself.");
         store_.delete_user(user.id);
         alert("account deleted: " + user.email + " from " + api::visitor(req));
         auto res = reply(http::status::ok, {{"ok", true}});
         res.set(http::field::set_cookie, cookie_header(req, ""));
         return res;
     });
+}
+
+Response AccountsApi::devices(const Request& req, const User& user) {
+    const auto current = Store::device_id(crypto::sha256_hex(api::cookie(req, kCookie)));
+    json::array list;
+    for (const auto& device : store_.devices(user.id))
+        list.push_back({{"id", device.id}, {"name", device.name.empty() ? "Unknown device" : device.name},
+                        {"createdAt", device.created_at}, {"lastUsed", device.last_used}, {"current", device.id == current}});
+    return reply(http::status::ok, {{"devices", std::move(list)}});
+}
+
+// {"id": one of them} or {"others": true}
+Response AccountsApi::end_devices(const Request& req, const User& user) {
+    const auto body = parse_body(req);
+    const auto current = Store::device_id(crypto::sha256_hex(api::cookie(req, kCookie)));
+    if (const auto* others = body.if_contains("others"); others && others->is_bool() && others->get_bool()) {
+        const auto ended = store_.delete_devices(user.id, current);
+        log("signed out on " + std::to_string(ended) + " other devices: " + user.email + " from " + api::visitor(req));
+        return devices(req, user);
+    }
+    const auto id = text_field(body, "id");
+    if (id == current) return error(http::status::bad_request, "Use Sign out for the device you are on.");
+    if (!store_.delete_device(user.id, id)) return error(http::status::not_found, "That device is already signed out.");
+    log("signed out on another device: " + user.email + " from " + api::visitor(req));
+    return devices(req, user);
+}
+
+bool AccountsApi::is_root(const User& user) {
+    return !root_.empty() && user.email == root_ && store_.has_owners_email(user.id);
 }
 
 std::optional<User> AccountsApi::signed_in_user(const RequestHeader& req) {
@@ -272,7 +327,7 @@ std::optional<User> AccountsApi::signed_in_user(const RequestHeader& req) {
 
 Response AccountsApi::start_session(const Request& req, const User& user, Response res) {
     const auto token = crypto::random_hex(32);
-    if (!store_.create_session(user, crypto::sha256_hex(token)))
+    if (!store_.create_session(user, crypto::sha256_hex(token), device_name(req[http::field::user_agent])))
         return error(http::status::conflict, "Your password was just changed elsewhere. Sign in again.");
     res.set(http::field::set_cookie, cookie_header(req, token));
     return res;

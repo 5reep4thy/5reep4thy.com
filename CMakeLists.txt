@@ -45,6 +45,7 @@ add_executable(${PROJECT_NAME}
   src/static_files.cpp
   src/accounts.cpp
   src/accounts_api.cpp
+  src/admin_api.cpp
   src/google.cpp
   src/files_api.cpp
   src/releases.cpp

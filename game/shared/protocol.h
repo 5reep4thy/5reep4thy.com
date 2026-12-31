@@ -8,12 +8,13 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 
 namespace protocol {
 
 // Raise this when anything below, in world.h or in station.h changes, so that a page left open from
 // before an update is told to reload.
-inline constexpr std::uint8_t kVersion = 2;
+inline constexpr std::uint8_t kVersion = 4;
 
 inline constexpr int kMaxPlayers = 32;
 inline constexpr int kSeats = 4;
@@ -30,6 +31,15 @@ inline constexpr float kCallRange = 6;        // to climb into a rover
 inline constexpr float kReviveTime = 4, kDownTime = 40;  // seconds
 inline constexpr float kLaserRange = 120, kLaserEvery = 0.2f;
 inline constexpr float kSafe = 62;            // of the base: nothing attacks people here
+// The missions for people in two places at once.
+inline constexpr float kSiteRadius = 17;      // of each of the two sites: who counts as being there
+inline constexpr float kSpotterRadius = 45;   // around the crane, to see what it is doing
+inline constexpr float kTogether = 1.5f;      // seconds between two keys that count as turned together
+inline constexpr float kDigTime = 2.5f, kLoadRadius = 1.8f;
+inline constexpr int kRelayPylons = 3, kKeyRounds = 3, kLoads = 3;
+// The radio. Speech is 8000 samples a second, in pieces of 60 ms as 4-bit ADPCM: see web/games/moon/radio.js.
+inline constexpr std::size_t kVoiceSize = 244;
+
 inline constexpr std::uint8_t kReviving = 255;  // as the task in State: the item is who
 
 enum class ToServer : std::uint8_t {
@@ -43,10 +53,14 @@ enum class ToServer : std::uint8_t {
     sos,
     home,    // back to the base: out of oxygen, giving up, or with the station's capsule
     undock,
+    voice,   // kVoiceSize bytes of speech
+    radio,   // u8 1 to talk to everyone + 2 to hear everyone, u32 who else to talk to, u32 who to hear, or
+             // whom not to when hearing everyone. One bit for each player, the lowest for id 1
+    use,     // u8 thing at the station, or station::kBall, which goes where the player looks
 };
 enum class ToClient : std::uint8_t {
     welcome = 1,  // u8 your id, u16 found (one bit per landmark)
-    crew,         // u8 n, n * (u8 id, u8 colour, u32 score, text name)
+    crew,         // u8 n, n * (u8 id, u8 colour, u32 score, u32 account, text name). The account number lasts, the id does not
     snapshot,     // u32 ms, u8 n, n * (u8 id, State, u8 health), u8 m, m * (u8 id, RoverState, u8 cargo, u8 seats[4]),
                   // u8 k, k * AlienState. A rocket's cargo is the port it is docked at, or 0
     tasks,        // u32 done, u8 level, u8 done in this level, u8 needed for the next, u8 n, n * task:
@@ -60,8 +74,15 @@ enum class ToClient : std::uint8_t {
     shot,         // u8 id, u8 hit, f32 x, y, z
     sos,          // u8 id
     shift,        // u16 seconds left, u8 done, u8 goal
-    code,         // u8 task, u8 n, n * u8: for whoever reads the terminal
+    code,         // u8 task, u8 n, n * u8: for whoever reads the terminal. Of the twin relays, the other site's order
     built,        // u8 n, n * (u8 kind, f32 x, f32 z): what finished tasks left standing
+    voice,        // u8 id, u8 1 if only for some, then as it was sent
+    achievement,  // u8 id, text name
+    bearings,     // u8 task, u8 n, n * (u8 id, u16 metres, u8 which way: 0 is north, then clockwise in eighths):
+                  // for whoever is at the survey post, how the others have to go
+    things,       // u8 n, n * u8 state: of station::kThings
+    used,         // u8 id, u8 thing, u8 state. Of the ball: 0 is a throw, 1 and 2 a goal at -x or +x
+    ball,         // f32 x, y, z, then how fast, in m/s: f32 x, y, z
 };
 enum class Event : std::uint8_t {
     task_done = 1, level_up, found, sample, loaded,
@@ -71,6 +92,8 @@ enum class Event : std::uint8_t {
     docked, undocked,
     shift_won, shift_over,  // which: how many tasks were done
     hurt,        // only to the player
+    missed,      // two keys were not turned together; which: the task
+    placed,      // a load of the crane, or a probe that was dug up; which: the task
 };
 
 enum class TaskKind : std::uint8_t {
@@ -85,9 +108,16 @@ enum class TaskKind : std::uint8_t {
     salvage,      // at the station: the same with drifting cargo
     breakers,     // at the station: far apart, and each stays on only for a while
     purge,        // at the station: shoot everything
+    // For people in two places at once. These are open only while two or more play.
+    relays,       // items: terminal A and B, then three pylons at A and three at B. Each terminal shows the
+                  // other site's order, and the two sites take turns
+    keys,         // items: a key at A and one at B, to be turned at the same moment
+    crane,        // items: levers for north, east, south and west at A; the load and where it goes at B
+    search,       // items: the survey post, which knows where to go, and the probes that others dig up
 };
-inline constexpr int kGroundKinds = 8, kKinds = 11;
-inline constexpr bool in_orbit(TaskKind kind) { return kind >= TaskKind::salvage; }
+inline constexpr int kKinds = 15;
+inline constexpr bool in_orbit(TaskKind kind) { return kind >= TaskKind::salvage && kind <= TaskKind::purge; }
+inline constexpr bool apart(TaskKind kind) { return kind >= TaskKind::relays; }
 
 enum class AlienKind : std::uint8_t { stalker = 1, brute, mite, nest };
 
@@ -144,6 +174,7 @@ public:
     Writer& alien(const AlienState& a) {
         return put(a.id).put(a.kind).put(a.x).put(a.y).put(a.z).put(a.yaw).put(a.health).put(a.biting);
     }
+    Writer& bytes(std::string_view value) { return out_.append(value), *this; }
     std::string take() { return std::move(out_); }
 
 private:
@@ -197,6 +228,7 @@ public:
         a.yaw = get<std::uint8_t>(), a.health = get<std::uint8_t>(), a.biting = get<std::uint8_t>();
         return a;
     }
+    std::string_view rest() { return std::exchange(in_, {}); }
     bool ok() const { return ok_; }
 
 private:

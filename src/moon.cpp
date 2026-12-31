@@ -1,6 +1,7 @@
 #include "moon.h"
 
 #include "api.h"
+#include "moon_stats.h"
 
 #include <protocol.h>
 #include <station.h>
@@ -26,6 +27,7 @@ namespace http = boost::beast::http;
 namespace json = boost::json;
 using namespace protocol;
 using namespace std::chrono_literals;
+using moon_stats::Stat;
 using Clock = std::chrono::steady_clock;
 
 namespace {
@@ -35,13 +37,17 @@ constexpr float kFastest = 45, kFastestRocket = 170;  // m/s, with room to spare
 constexpr std::size_t kSkipWhenWaiting = 16 * 1024;  // someone this far behind gets no more positions for now
 constexpr int kTasks = 3;                     // open at the same time, and one more at the station
 constexpr int kTaskPoints = 10, kSamplePoints = 2, kFindPoints = 5;
-constexpr int kRevivePoints = 5, kShiftPoints = 20;
+constexpr int kRevivePoints = 5, kShiftPoints = 20, kApartPoints = 20;
 constexpr float kRepairTime = 28, kAlignTime = 8, kDrillTime = 40, kPressTime = 0.5f, kGrabTime = 0.8f, kSwitchTime = 1.2f;  // seconds
 constexpr float kShiftTime = 15 * 60;
 constexpr float kAlienEvery = 5 * 60;         // a stray one, in the whole world
 constexpr std::size_t kMostAliens = 40;
 constexpr float kAlienHome = 78;              // aliens keep this far from the base
 constexpr float kHealthTime = 7;              // unhurt for this many seconds, people recover
+constexpr float kMetresAtOnce = 250;          // driven before they are saved
+constexpr float kAloneTime = 60;              // missions for two stay open this long for someone alone
+constexpr float kCraneSpeed = 3, kSettleTime = 1.2f, kKeyRest = 3;
+constexpr float kVoiceRate = 20, kVoiceBurst = 30;  // pieces a second; speaking takes 17
 constexpr auto kAway = 45s;                   // standing still this long, tasks do not count on you
 constexpr auto kGone = 10min;                 // without a word, such as from a tab in the background
 constexpr auto kRoverRecall = 4min;           // an empty rover far from everyone goes home
@@ -74,16 +80,17 @@ const Breed& breed(AlienKind kind) {
 
 // The kinds of task that may open, on the ground or at the station. All, unless a test asks for
 // certain ones: SITE_MOON_TASKS has a letter for each, from a for samples.
-std::vector<TaskKind> kinds(bool orbit) {
+enum class Where { ground, orbit, apart };
+std::vector<TaskKind> kinds(Where where) {
     std::vector<TaskKind> all, some;
     const char* only = std::getenv("SITE_MOON_TASKS");
     for (int k = 1; k <= kKinds; ++k) {
         const auto kind = static_cast<TaskKind>(k);
-        if (in_orbit(kind) != orbit) continue;
+        if ((in_orbit(kind) ? Where::orbit : apart(kind) ? Where::apart : Where::ground) != where) continue;
         all.push_back(kind);
         if (only && std::strchr(only, 'a' + k - 1)) some.push_back(kind);
     }
-    return some.empty() ? all : some;
+    return some.empty() && !(only && where == Where::apart) ? all : some;
 }
 
 std::string default_name(std::int64_t user_id) {
@@ -145,7 +152,7 @@ class Moon::World : public std::enable_shared_from_this<World> {
 public:
     World(asio::io_context& io, AccountsApi& accounts, Store& store)
         : strand(asio::make_strand(io)), accounts_(accounts), store_(store), timer_(strand), random_(std::random_device{}()),
-          kinds_(kinds(false)), orbit_kinds_(kinds(true)), built_(store.moon_built()) {
+          kinds_(kinds(Where::ground)), orbit_kinds_(kinds(Where::orbit)), apart_kinds_(kinds(Where::apart)), built_(store.moon_built()) {
         total_ = store_.moon_tasks_done();
         level = progress(total_).level;
         add_rovers();
@@ -170,7 +177,10 @@ public:
         p.key = key;
         p.user_id = user.id;
         p.profile = profile;
+        p.stats = store_.moon_stats(user.id);
         p.header = header;
+        // Whoever had this number before may have been picked to talk to, or not to hear.
+        for (auto& [other_id, other] : players_) other.talk_to &= ~bit(id), other.hear &= ~bit(id);
         p.socket = std::move(socket);
         p.heard = p.moved = p.checked = p.second = p.joined = Clock::now();
         // In a ring round the landing pad.
@@ -181,6 +191,8 @@ public:
         send(p, Writer(ToClient::welcome).put(static_cast<std::uint8_t>(id)).put(static_cast<std::uint16_t>(profile.found)).take());
         send_place(p);
         send(p, built_message());
+        send(p, things_message());
+        send(p, ball_message());
         send_crew();
         if (players_.size() == 1) start_shift();
         send_shift();
@@ -245,6 +257,15 @@ public:
                 send_event(Event::undocked, id, 0);
                 return send_positions();
             }
+            case ToServer::use: return use(id, p, in, now);
+            case ToServer::voice: return voice(id, p, in.rest(), now);
+            case ToServer::radio: {
+                const auto flags = in.get<std::uint8_t>();
+                const auto talk_to = in.get<std::uint32_t>(), hear = in.get<std::uint32_t>();
+                if (!in.ok()) return;
+                p.talk_all = flags & 1, p.hear_all = flags & 2, p.talk_to = talk_to, p.hear = hear;
+                return;
+            }
             default: return;
         }
     }
@@ -268,7 +289,14 @@ private:
         float shots = 14;    // the same
         float health = 100, down = 0, revived = 0;  // down: seconds left to be helped, or 0 if up
         int carries_task = 0, carries_item = 0;
-        Clock::time_point heard, moved, checked, second, pinged, chatted, placed, joined, hurt, called, went_home, shot;
+        std::map<int, std::int64_t> stats;
+        float driven = 0;  // metres that are not saved yet
+        bool talk_all = false, hear_all = true;  // nobody is heard before their page says to whom they talk
+        std::uint32_t talk_to = 0, hear = 0;     // see ToServer::radio
+        float voices = kVoiceBurst;
+        Clock::time_point spoke;
+        Clock::time_point heard, moved, checked, second, pinged, chatted, placed, joined, hurt, called, went_home, shot, used;
+        station::Spot was{};  // at the last tick, to tell how hard they push the ball
     };
     struct Rover {
         RoverState state;
@@ -294,6 +322,7 @@ private:
         std::set<int> crew;  // who helped
         std::vector<std::uint8_t> code;
         std::size_t step = 0;
+        float bx = 0, bz = 0;  // the other site, of missions with two
         float wave = 0;      // seconds to the next aliens
         int spawned = 0, killed = 0;
     };
@@ -312,6 +341,7 @@ private:
             if (p.key == key) return id;
         return 0;
     }
+    static std::uint32_t bit(int id) { return 1u << (id - 1); }
     float random(float from, float to) { return std::uniform_real_distribution<float>(from, to)(random_); }
 
     static bool flying(const Rover& r) {
@@ -321,7 +351,7 @@ private:
     // Whether aliens can get at them.
     bool exposed(const Player& p) const {
         if (p.down > 0 || station::is_rocket(p.rover)) return false;
-        return p.orbit || std::hypot(p.state.x, p.state.z) > kSafe;
+        return p.orbit ? !station::indoors(spot(p.state)) : std::hypot(p.state.x, p.state.z) > kSafe;
     }
 
     // ---- sending ----
@@ -339,7 +369,7 @@ private:
         out.put(static_cast<std::uint8_t>(players_.size()));
         for (const auto& [id, p] : players_)
             out.put(static_cast<std::uint8_t>(id)).put(static_cast<std::uint8_t>(p.profile.colour))
-               .put(static_cast<std::uint32_t>(p.profile.score)).text(p.profile.name);
+               .put(static_cast<std::uint32_t>(p.profile.score)).put(static_cast<std::uint32_t>(p.user_id)).text(p.profile.name);
         send_all(out.take());
     }
     static void send_place(Player& p) {
@@ -382,6 +412,7 @@ private:
     void leave(int id) {
         step_out(id, true);
         drop(players_[id]);
+        save_drive(id);
         players_.erase(id);
         for (auto& task : tasks_) task.crew.erase(id);  // the number is free for the next person
         online = static_cast<int>(players_.size());
@@ -396,6 +427,42 @@ private:
         p.profile.score += points;
         p.profile.found |= found;
         store_.add_moon_score(p.user_id, points, found);
+    }
+    void count(int id, Stat stat, std::int64_t much = 1) {
+        Player& p = players_[id];
+        const auto before = moon_stats::count(p.profile, p.stats, stat);
+        p.stats[static_cast<int>(stat)] += much;
+        store_.add_moon_stat(p.user_id, static_cast<int>(stat), much);
+        congratulate(id, stat, before);
+    }
+    // Tells everyone about the achievements that came with going on from `before`.
+    void congratulate(int id, Stat stat, std::int64_t before) {
+        const Player& p = players_[id];
+        const auto now = moon_stats::count(p.profile, p.stats, stat);
+        for (const auto& a : moon_stats::kAchievements)
+            if (a.stat == stat && before < a.goal && now >= a.goal) send_all(Writer(ToClient::achievement).put(static_cast<std::uint8_t>(id)).text(a.name).take());
+    }
+    void save_drive(int id) {
+        Player& p = players_[id];
+        const auto metres = static_cast<std::int64_t>(p.driven);
+        if (metres < 1) return;
+        p.driven -= static_cast<float>(metres);
+        count(id, Stat::metres, metres);
+    }
+    // Passes speech on, to those the speaker wants to reach who also want to hear them. It is
+    // neither stored nor logged.
+    void voice(int id, Player& p, std::string_view speech, Clock::time_point now) {
+        p.voices = std::min(kVoiceBurst, p.voices + std::chrono::duration<float>(now - p.spoke).count() * kVoiceRate);
+        p.spoke = now;
+        if (speech.size() != kVoiceSize || p.voices < 1) return;
+        --p.voices;
+        p.moved = now;
+        const auto message = std::make_shared<const std::string>(
+            Writer(ToClient::voice).put(static_cast<std::uint8_t>(id)).put(static_cast<std::uint8_t>(!p.talk_all)).bytes(speech).take());
+        for (auto& [other_id, other] : players_) {
+            const bool wanted = other.hear_all ? !(other.hear & bit(id)) : other.hear & bit(id);
+            if (other_id != id && wanted && (p.talk_all || p.talk_to & bit(other_id)) && other.socket->waiting() < kSkipWhenWaiting) other.socket->send(message);
+        }
     }
 
     void go_home(int id) {
@@ -440,9 +507,11 @@ private:
                 const bool finite = std::isfinite(r.x) && std::isfinite(r.y) && std::isfinite(r.z);
                 if (!finite || (rocket && std::abs(r.y - rover.state.y) > kFastestRocket * seconds + 6) || too_far(r.x, r.z, rover.state.x, rover.state.z, rocket ? kFastestRocket : kFastest) || too_high(r.x, r.y, r.z, rocket ? 2400 : 160)) return;
                 if (distance(r.x, r.z, rover.state.x, rover.state.z) > 0.02f || std::abs(r.y - rover.state.y) > 0.02f) p.moved = now;
+                if (!rocket) p.driven += distance(r.x, r.z, rover.state.x, rover.state.z);
                 rover.state = r;
                 rover.used = now;
                 if (rocket) dock(id, rover, now);
+                else if (p.driven >= kMetresAtOnce) save_drive(id);
                 // Passengers come along, whether or not their browser has anything to say.
                 for (const int seat : rover.seats)
                     if (seat) players_[seat].state.x = r.x, players_[seat].state.y = r.y, players_[seat].state.z = r.z;
@@ -460,7 +529,9 @@ private:
         for (int i = 0; i < world::kLandmarkCount; ++i) {
             const auto& mark = world::kLandmarks[i];
             if ((p.profile.found >> i & 1) || distance(s.x, s.z, mark.x, mark.z) > kFindDistance) continue;
+            const auto before = moon_stats::count(p.profile, p.stats, Stat::landmarks);
             score(id, kFindPoints, 1u << i);
+            congratulate(id, Stat::landmarks, before);
             send_event(Event::found, id, i);
             send_crew();
         }
@@ -568,8 +639,93 @@ private:
             r.state = {};
             r.state.x = port.x, r.state.y = port.y, r.state.z = port.z + station::kNose + 0.1f;
             send_event(Event::docked, id, i + 1);
+            count(id, Stat::dockings);
             return;
         }
+    }
+
+    // ---- things at the station ----
+    std::string things_message() const {
+        Writer out(ToClient::things);
+        out.put(static_cast<std::uint8_t>(things_.size()));
+        for (const auto state : things_) out.put(state);
+        return out.take();
+    }
+    std::string ball_message() const {
+        return Writer(ToClient::ball).put(ball_.x).put(ball_.y).put(ball_.z).put(ball_speed_.x).put(ball_speed_.y).put(ball_speed_.z).take();
+    }
+    void send_used(int id, int thing, int state) {
+        send_all(Writer(ToClient::used).put(static_cast<std::uint8_t>(id)).put(static_cast<std::uint8_t>(thing)).put(static_cast<std::uint8_t>(state)).take());
+    }
+    static station::Spot body(const Player& p) { return {p.state.x, p.state.y + 1, p.state.z}; }
+    void use(int id, Player& p, Reader& in, Clock::time_point now) {
+        const int which = in.get<std::uint8_t>();
+        if (!in.ok() || !p.orbit || p.down > 0 || p.carries_task || now - p.used < 200ms) return;
+        // A little further than the game itself allows, as people move while the message travels.
+        const float reach = station::kUseDistance + 2;
+        if (which == station::kBall) {
+            if (station::distance(body(p), ball_) > reach) return;
+            const float yaw = static_cast<float>(p.state.yaw) / 65536 * 6.2832f, pitch = static_cast<float>(p.state.pitch) / 127 * 1.5708f;
+            ball_speed_ = {-std::sin(yaw) * std::cos(pitch) * station::kThrow, std::sin(pitch) * station::kThrow, -std::cos(yaw) * std::cos(pitch) * station::kThrow};
+            ball_by_ = id;
+            p.used = p.moved = now;
+            send_used(id, which, 0);
+            return send_all(ball_message());
+        }
+        if (which >= station::kThingCount) return;
+        const auto& thing = station::kThings[which];
+        if (station::distance(body(p), station::at(thing.at)) > reach) return;
+        p.used = p.moved = now;
+        auto& state = things_[static_cast<std::size_t>(which)];
+        state = static_cast<std::uint8_t>((state + 1) % thing.states);
+        if (thing.use == station::Use::alarm) alarm_ = state ? station::kAlarmTime : 0;
+        if (thing.states > 1) send_all(things_message());
+        send_used(id, which, state);
+    }
+    void move_things(float seconds) {
+        if (alarm_ > 0 && (alarm_ -= seconds) <= 0) {
+            for (int i = 0; i < station::kThingCount; ++i)
+                if (station::kThings[i].use == station::Use::alarm) things_[static_cast<std::size_t>(i)] = 0;
+            send_all(things_message());
+        }
+        const auto& court = station::kRooms[station::kCourt];
+        const auto middle = station::at(court.middle);
+        for (auto& [id, p] : players_) {
+            const auto at = body(p), was = std::exchange(p.was, at);
+            if (!p.orbit || p.down > 0) continue;
+            const float dx = ball_.x - at.x, dy = ball_.y - at.y, dz = ball_.z - at.z, d = std::hypot(dx, dy, dz);
+            if (d > station::kBallSize + 0.8f || d < 0.01f) continue;
+            const auto fast = [&](float to, float from) { return std::clamp((to - from) / std::max(seconds, 0.01f), -10.0f, 10.0f); };
+            const float push = std::max(1.0f, (fast(at.x, was.x) * dx + fast(at.y, was.y) * dy + fast(at.z, was.z) * dz) / d * 1.3f);
+            const float along = (ball_speed_.x * dx + ball_speed_.y * dy + ball_speed_.z * dz) / d;
+            if (along >= push) continue;
+            const float more = (push - along) / d;
+            ball_speed_ = {ball_speed_.x + dx * more, ball_speed_.y + dy * more, ball_speed_.z + dz * more};
+            ball_by_ = id;
+        }
+        if (std::hypot(ball_speed_.x, ball_speed_.y, ball_speed_.z) < 0.03f) {
+            if (std::exchange(ball_speed_, {}).x != 0) send_all(ball_message());
+            return;
+        }
+        const float slower = std::exp(-0.12f * seconds);
+        int goal = 0;
+        const auto step = [&](float& at, float& speed, float from, float half) {
+            speed *= slower;
+            at += speed * seconds;
+            const float room = half - station::kBallSize, off = at - from;
+            if (std::abs(off) <= room) return false;
+            at = from + std::copysign(room, off);
+            speed = -std::copysign(std::abs(speed) * 0.85f, off);
+            return true;
+        };
+        step(ball_.y, ball_speed_.y, middle.y, court.half.y);
+        step(ball_.z, ball_speed_.z, middle.z, court.half.z);
+        if (step(ball_.x, ball_speed_.x, middle.x, court.half.x) && std::hypot(ball_.y - middle.y, ball_.z - middle.z) < station::kGoalSize - station::kBallSize / 2) goal = ball_.x < middle.x ? 1 : 2;
+        if (goal) {
+            ball_ = middle, ball_speed_ = {};
+            send_used(ball_by_, station::kBall, goal);
+        }
+        send_all(ball_message(), !goal);
     }
 
     // ---- aliens and lasers ----
@@ -704,8 +860,12 @@ private:
         a.health -= 25;
         if (a.health > 0) return;
         const AlienKind kind = a.kind;
-        for (const int who : a.hit_by)
-            if (players_.contains(who) && breed(kind).points) score(who, breed(kind).points);
+        for (const int who : a.hit_by) {
+            if (!players_.contains(who)) continue;
+            if (breed(kind).points) score(who, breed(kind).points);
+            count(who, kind == AlienKind::nest ? Stat::nests : Stat::kills);
+            if (kind == AlienKind::brute) count(who, Stat::brutes);
+        }
         if (task) {
             ++task->killed;
             task->crew.insert(a.hit_by.begin(), a.hit_by.end());
@@ -730,7 +890,7 @@ private:
         std::vector<int> dead;
         for (auto& [id, p] : players_) {
             if (p.down <= 0) {
-                const bool sheltered = p.orbit ? station::distance(spot(p.state), station::kMiddle) < station::kHubSize : std::hypot(p.state.x, p.state.z) < kSafe;
+                const bool sheltered = p.orbit ? station::room_at(spot(p.state)) >= 0 : std::hypot(p.state.x, p.state.z) < kSafe;
                 if (sheltered || std::chrono::duration<float>(now - p.hurt).count() > kHealthTime) p.health = std::min(100.0f, p.health + seconds * (sheltered ? 15 : 5));
                 continue;
             }
@@ -744,6 +904,7 @@ private:
                 if (p.revived < kReviveTime) continue;
                 p.down = 0, p.health = 50, p.hurt = p.moved = now;
                 score(helper, kRevivePoints);
+                count(helper, Stat::revives);
                 send_event(Event::revived, id, helper);
                 send_crew();
                 continue;
@@ -801,7 +962,8 @@ private:
     }
     void fill_tasks() {
         if (std::none_of(tasks_.begin(), tasks_.end(), [](const auto& t) { return in_orbit(t.kind); })) tasks_.push_back(orbit_task());
-        while (static_cast<int>(tasks_.size()) < kTasks + 1) {
+        fill_apart();
+        while (std::count_if(tasks_.begin(), tasks_.end(), [](const auto& t) { return !in_orbit(t.kind) && !apart(t.kind); }) < kTasks) {
             Task t;
             t.id = free_task_id();
             // One of a kind that is not open yet, and not the one just done, if there is a choice.
@@ -856,6 +1018,89 @@ private:
             tasks_.push_back(std::move(t));
         }
     }
+    // One mission for each two people, up to two.
+    void fill_apart() {
+        const auto open = [&] { return std::count_if(tasks_.begin(), tasks_.end(), [](const auto& t) { return apart(t.kind); }); };
+        while (!apart_kinds_.empty() && open() < std::min(awake() / 2, 2)) {
+            std::vector<TaskKind> choice;
+            for (const auto kind : apart_kinds_)
+                if (kind != last_apart_ && std::none_of(tasks_.begin(), tasks_.end(), [&](const auto& t) { return t.kind == kind; })) choice.push_back(kind);
+            if (choice.empty()) choice = apart_kinds_;
+            tasks_.push_back(apart_task(choice[static_cast<std::size_t>(random(0, static_cast<float>(choice.size()) - 0.001f))]));
+        }
+    }
+    Task apart_task(TaskKind kind) {
+        Task t;
+        t.id = free_task_id();
+        t.kind = last_apart_ = kind;
+        t.needed = 2;
+        const auto good = [&](float x, float z) {
+            return level_ground(x, z) && std::hypot(x, z) > 170 && std::hypot(x, z) < world::kRadius - 200 &&
+                   std::none_of(tasks_.begin(), tasks_.end(), [&](const auto& other) {
+                       return !in_orbit(other.kind) && (distance(other.x, other.z, x, z) < 120 || (apart(other.kind) && distance(other.bx, other.bz, x, z) < 120)); });
+        };
+        for (int tries = 0; tries < 80; ++tries) {
+            std::tie(t.x, t.z) = near(0, 0, 200, 420);
+            std::tie(t.bx, t.bz) = near(t.x, t.z, 260, 380);  // too far to see, a minute on foot
+            if (good(t.x, t.z) && good(t.bx, t.bz)) break;
+        }
+        t.y = world::height(t.x, t.z);
+        const auto round = [&](float x, float z, int n, float far, float turned) {
+            for (int i = 0; i < n; ++i) {
+                const float angle = 6.2832f * static_cast<float>(i) / static_cast<float>(n) + turned;
+                add_item(t, std::pair{x + far * std::cos(angle), z + far * std::sin(angle)});
+            }
+        };
+        if (kind == TaskKind::search) {
+            add_item(t, std::pair{t.x, t.z});
+            for (int i = 0; i < 3; ++i) {
+                std::pair<float, float> at;
+                for (int tries = 0; tries < 40; ++tries) {
+                    at = near(t.x, t.z, 110, 240);
+                    if (std::hypot(at.first, at.second) > 80 && std::none_of(t.items.begin() + 1, t.items.end(), [&](const Item& other) { return distance(other.x, other.z, at.first, at.second) < 90; })) break;
+                }
+                add_item(t, at);
+            }
+        } else if (kind == TaskKind::crane) {
+            round(t.x, t.z, 4, 3.6f, -1.5708f);  // north, east, south, west: north is -z
+            add_item(t, std::pair{t.bx, t.bz});
+            add_item(t, crane_target(t));
+        } else {
+            add_item(t, std::pair{t.x, t.z});
+            add_item(t, std::pair{t.bx, t.bz});
+            if (kind == TaskKind::relays) {
+                round(t.x, t.z, kRelayPylons, 9, random(0, 6));
+                round(t.bx, t.bz, kRelayPylons, 9, random(0, 6));
+                t.code = relay_code();
+            }
+        }
+        return t;
+    }
+    // Somewhere else on the crane's yard than where its load is now.
+    std::pair<float, float> crane_target(const Task& t) {
+        const Item& load = t.items[4];
+        for (int tries = 0;; ++tries) {
+            const float angle = random(0, 6.2832f), far = random(0, 20), x = t.bx + far * std::cos(angle), z = t.bz + far * std::sin(angle);
+            const float way = distance(x, z, load.x, load.z);
+            if ((way > 11 && way < 24) || tries > 60) return {x, z};
+        }
+    }
+    // The items to press, turn by turn: one at A, one at B, and so on.
+    std::vector<std::uint8_t> relay_code() {
+        std::array<std::uint8_t, kRelayPylons> a, b;
+        for (int i = 0; i < kRelayPylons; ++i) a[i] = static_cast<std::uint8_t>(2 + i), b[i] = static_cast<std::uint8_t>(2 + kRelayPylons + i);
+        std::shuffle(a.begin(), a.end(), random_), std::shuffle(b.begin(), b.end(), random_);
+        std::vector<std::uint8_t> code;
+        for (int i = 0; i < kRelayPylons; ++i) code.push_back(a[i]), code.push_back(b[i]);
+        return code;
+    }
+    std::vector<int> around(float x, float z, float within) const {
+        std::vector<int> out;
+        for (const auto& [id, p] : players_)
+            if (!p.orbit && !station::is_rocket(p.rover) && p.down <= 0 && distance(p.state.x, p.state.z, x, z) < within) out.push_back(id);
+        return out;
+    }
+
     Task orbit_task() {
         Task t;
         t.id = free_task_id();
@@ -948,6 +1193,10 @@ private:
                 }
                 return false;
             }
+            case TaskKind::relays: return advance_relays(t, seconds);
+            case TaskKind::keys: return advance_keys(t, seconds);
+            case TaskKind::crane: return advance_crane(t, seconds);
+            case TaskKind::search: return advance_search(t, seconds);
             case TaskKind::cells:
             case TaskKind::salvage: return advance_cargo(t, seconds);
             case TaskKind::breakers: {
@@ -978,7 +1227,7 @@ private:
                 if (people && t.wave <= 0 && t.spawned < t.needed && t.spawned - t.killed < 1 + people) {
                     t.wave = 5;
                     const float angle = random(0, 6.2832f);
-                    const auto at = station::at({75 * std::cos(angle), random(-25, 35), 75 * std::sin(angle)});
+                    const auto at = station::at({92 * std::cos(angle), random(-25, 35), 92 * std::sin(angle)});
                     if (add_alien(AlienKind::mite, at.x, at.y, at.z, t.id)) ++t.spawned;
                 }
                 return t.killed >= t.needed;
@@ -998,6 +1247,7 @@ private:
                     item.done = true;
                     t.crew.insert(who.begin(), who.end());
                     score(who[0], kSamplePoints);
+                    count(who[0], Stat::samples);
                     send_event(Event::sample, who[0], t.id);
                 }
             }
@@ -1092,6 +1342,143 @@ private:
         t.progress = static_cast<float>(t.step) / static_cast<float>(t.code.size());
         return t.step == t.code.size();
     }
+    // Whether there is someone at both sites. Whoever is there has a share in the task.
+    bool both_there(Task& t, const std::vector<int>& here, const std::vector<int>& there) {
+        t.workers = !here.empty() + !there.empty();
+        if (t.workers < 2) return false;
+        t.crew.insert(here.begin(), here.end());
+        t.crew.insert(there.begin(), there.end());
+        return true;
+    }
+    bool advance_relays(Task& t, float seconds) {
+        const std::vector<int> there[] = {around(t.x, t.z, kSiteRadius), around(t.bx, t.bz, kSiteRadius)};
+        const bool both = both_there(t, there[0], there[1]);
+        if (ticks_ % 8 == 0)
+            for (const std::size_t site : {0, 1}) {
+                Writer out(ToClient::code);  // the other site's order, as pylons from 1
+                out.put(static_cast<std::uint8_t>(t.id)).put(static_cast<std::uint8_t>(kRelayPylons));
+                for (std::size_t i = 1 - site; i < t.code.size(); i += 2) out.put(static_cast<std::uint8_t>((t.code[i] - 2) % kRelayPylons + 1));
+                const auto message = out.take();
+                for (const int id : there[site]) send(players_[id], message);
+            }
+        for (std::size_t i = 2; i < t.items.size(); ++i) {
+            Item& item = t.items[i];
+            const auto who = hands(t, i);
+            if (who.empty() || !both) {
+                item.progress = 0, item.touched = !who.empty() && item.touched;
+                continue;
+            }
+            item.progress += seconds;
+            if (item.touched || item.done || item.progress < kPressTime) continue;
+            item.touched = true;
+            if (t.code[t.step] == i) {
+                item.done = true;
+                if (++t.step == t.code.size()) break;
+            } else {
+                t.step = 0;
+                t.code = relay_code();
+                for (auto& other : t.items) other.done = false;
+                send_event(Event::code_wrong, who[0], t.id);
+            }
+        }
+        t.progress = static_cast<float>(t.step) / static_cast<float>(t.code.size());
+        return t.step == t.code.size();
+    }
+    // Each key counts from the moment it is turned, and has to be let go in between.
+    bool advance_keys(Task& t, float seconds) {
+        const bool both = both_there(t, around(t.x, t.z, kSiteRadius), around(t.bx, t.bz, kSiteRadius));
+        t.wave = std::max(0.0f, t.wave - seconds);
+        bool late = false;
+        for (std::size_t i = 0; i < 2; ++i) {
+            Item& item = t.items[i];
+            const bool turned = !hands(t, i).empty();
+            if (item.until > 0) late |= (item.until -= seconds) <= 0;
+            if (turned && !item.touched && both && t.wave <= 0) item.until = kTogether;
+            item.touched = turned;
+        }
+        if (t.items[0].until > 0 && t.items[1].until > 0) {
+            ++t.step;
+            t.wave = kKeyRest;
+            send_event(Event::placed, 0, t.id);
+        } else if (late) {  // back to the start, or trying often enough would do
+            t.step = 0;
+            t.wave = kKeyRest;
+            send_event(Event::missed, 0, t.id);
+        }
+        if (t.wave > 0) t.items[0].until = t.items[1].until = 0;
+        for (auto& item : t.items) item.done = item.until > 0;
+        t.progress = static_cast<float>(t.step) / kKeyRounds;
+        return t.step == kKeyRounds;
+    }
+    bool advance_crane(Task& t, float seconds) {
+        const bool both = both_there(t, around(t.x, t.z, kSiteRadius), around(t.bx, t.bz, kSpotterRadius));
+        Item& load = t.items[4];
+        const Item& target = t.items[5];
+        bool moving = false;
+        for (std::size_t i = 0; i < 4; ++i) {
+            t.items[i].done = both && !hands(t, i).empty();
+            if (!t.items[i].done) continue;
+            moving = true;
+            constexpr float way[4][2] = {{0, -1}, {1, 0}, {0, 1}, {-1, 0}};
+            const float x = load.x + way[i][0] * kCraneSpeed * seconds, z = load.z + way[i][1] * kCraneSpeed * seconds;
+            if (distance(x, z, t.bx, t.bz) > 26) continue;
+            load.x = x, load.z = z, load.y = world::height(x, z);
+        }
+        const bool there = !moving && both && distance(load.x, load.z, target.x, target.z) < kLoadRadius;
+        load.progress = there ? load.progress + seconds : 0;
+        load.done = there;
+        if (load.progress >= kSettleTime) {
+            load.progress = 0, load.done = false;
+            ++t.step;
+            send_event(Event::placed, 0, t.id);
+            if (t.step < kLoads) {
+                const auto [x, z] = crane_target(t);
+                t.items[5].x = x, t.items[5].z = z, t.items[5].y = world::height(x, z);
+            }
+        }
+        t.progress = static_cast<float>(t.step) / kLoads;
+        return t.step == kLoads;
+    }
+    bool advance_search(Task& t, float seconds) {
+        const auto guides = around(t.x, t.z, kReach + 2);
+        std::vector<std::tuple<float, int, std::uint8_t>> walkers;  // how far, who, which way
+        for (const auto& [id, p] : players_) {
+            if (p.orbit || station::is_rocket(p.rover) || p.down > 0 || std::find(guides.begin(), guides.end(), id) != guides.end()) continue;
+            const Item* nearest = nullptr;
+            for (std::size_t i = 1; i < t.items.size(); ++i)
+                if (!t.items[i].done && (!nearest || distance(p.state.x, p.state.z, t.items[i].x, t.items[i].z) < distance(p.state.x, p.state.z, nearest->x, nearest->z))) nearest = &t.items[i];
+            if (!nearest) continue;
+            const float dx = nearest->x - p.state.x, dz = nearest->z - p.state.z;
+            walkers.emplace_back(std::hypot(dx, dz), id, static_cast<std::uint8_t>(static_cast<int>(std::lround(std::atan2(dx, -dz) / 0.785398f) + 8) % 8));
+        }
+        std::sort(walkers.begin(), walkers.end());
+        if (walkers.size() > 4) walkers.resize(4);
+        if (ticks_ % 8 == 0 && !guides.empty()) {
+            Writer out(ToClient::bearings);
+            out.put(static_cast<std::uint8_t>(t.id)).put(static_cast<std::uint8_t>(walkers.size()));
+            for (const auto& [far, id, way] : walkers) out.put(static_cast<std::uint8_t>(id)).put(static_cast<std::uint16_t>(std::min(far, 65000.0f))).put(way);
+            const auto message = out.take();
+            for (const int id : guides) send(players_[id], message);
+        }
+        t.items[0].done = !guides.empty();
+        t.workers = !guides.empty();
+        int done = 0;
+        for (std::size_t i = 1; i < t.items.size(); ++i) {
+            Item& item = t.items[i];
+            const auto who = item.done ? std::vector<int>{} : hands(t, i);
+            t.workers = std::max(t.workers, who.empty() ? 0 : 1 + !guides.empty());
+            item.progress = who.empty() || guides.empty() ? 0 : item.progress + seconds;
+            if (item.progress >= kDigTime) {
+                item.done = true;
+                t.crew.insert(who.begin(), who.end());
+                t.crew.insert(guides.begin(), guides.end());
+                send_event(Event::placed, who[0], t.id);
+            }
+            done += item.done;
+        }
+        t.progress = static_cast<float>(done) / static_cast<float>(t.items.size() - 1);
+        return done == static_cast<int>(t.items.size()) - 1;
+    }
     bool advance_cargo(Task& t, float seconds) {
         const bool space = in_orbit(t.kind);
         int done = 0;
@@ -1117,6 +1504,7 @@ private:
                 drop(p);
                 item.done = true;
                 score(who, kSamplePoints);
+                count(who, Stat::samples);
                 send_event(Event::sample, who, t.id);
             }
         }
@@ -1127,10 +1515,15 @@ private:
     void finish(const Task& t) {
         store_.add_moon_task_done();
         ++total_;
-        last_kind_ = in_orbit(t.kind) ? last_kind_ : t.kind;
+        if (!in_orbit(t.kind) && !apart(t.kind)) last_kind_ = t.kind;
         for (auto& [id, p] : players_)
             if (p.carries_task == t.id) p.carries_task = p.carries_item = 0;
-        for (const int id : t.crew) score(id, kTaskPoints);
+        for (const int id : t.crew) {
+            score(id, apart(t.kind) ? kApartPoints : kTaskPoints);
+            count(id, Stat::tasks);
+            if (in_orbit(t.kind)) count(id, Stat::orbit_tasks);
+            if (apart(t.kind)) count(id, Stat::apart_tasks);
+        }
         send_event(Event::task_done, t.crew.empty() ? 0 : *t.crew.begin(), static_cast<int>(t.kind));
         if (t.kind == TaskKind::repair || t.kind == TaskKind::align || t.kind == TaskKind::drill || t.kind == TaskKind::cells) {  // these stay
             built_.push_back({static_cast<int>(t.kind), std::lround(t.x * 100), std::lround(t.z * 100)});
@@ -1146,7 +1539,7 @@ private:
         }
         ++shift_done_;
         if (shift_done_ == shift_goal_) {
-            for (const auto& [id, p] : players_) score(id, kShiftPoints);
+            for (const auto& [id, p] : players_) score(id, kShiftPoints), count(id, Stat::shifts);
             send_event(Event::shift_won, 0, shift_done_);
         }
         send_shift();
@@ -1218,6 +1611,7 @@ private:
         wander_in(seconds);
         move_aliens(seconds);
         heal(seconds);
+        move_things(seconds);
 
         std::vector<Task> done;
         for (auto it = tasks_.begin(); it != tasks_.end();) {
@@ -1229,6 +1623,8 @@ private:
             }
         }
         for (const auto& t : done) finish(t);
+        alone_ = awake() >= 2 ? 0 : alone_ + seconds;
+        if (alone_ > kAloneTime) std::erase_if(tasks_, [](const auto& t) { return apart(t.kind); });
         fill_tasks();
         if (!done.empty() || ticks_ % 3 == 0) send_tasks(true);
 
@@ -1276,17 +1672,21 @@ private:
     Store& store_;
     asio::steady_timer timer_;
     std::mt19937 random_;
-    const std::vector<TaskKind> kinds_, orbit_kinds_;
+    const std::vector<TaskKind> kinds_, orbit_kinds_, apart_kinds_;
     std::map<int, Player> players_;
     std::map<int, Rover> rovers_;
     std::map<int, Alien> aliens_;
     std::vector<Task> tasks_;
     std::vector<MoonBuilt> built_;
+    std::array<std::uint8_t, station::kThingCount> things_{};
+    station::Spot ball_ = station::at(station::kRooms[station::kCourt].middle), ball_speed_{};
+    int ball_by_ = 0;   // who touched it last
+    float alarm_ = 0;   // seconds left
     std::string tasks_sent_;
     std::int64_t total_ = 0;
     int next_task_ = 0, next_alien_ = 0;
-    TaskKind last_kind_{}, last_orbit_{};
-    float shift_left_ = kShiftTime, next_alien_in_ = kAlienEvery;
+    TaskKind last_kind_{}, last_orbit_{}, last_apart_{};
+    float alone_ = 0, shift_left_ = kShiftTime, next_alien_in_ = kAlienEvery;
     int shift_done_ = 0, shift_goal_ = 4;
     unsigned ticks_ = 0;
     bool running_ = false;
@@ -1327,6 +1727,29 @@ Response Moon::handle(const Request& req) {
                          {"landmarks", world::kLandmarkCount}};
     }
     return api::reply(http::status::ok, out);
+}
+
+int Moon::online() const { return world_->online; }
+
+Response Moon::board(const Request& req) {
+    const auto user = accounts_.signed_in_user(req);
+    if (!user) return api::error(http::status::unauthorized, "Sign in first.");
+    if (req.method() != http::verb::get) return api::error(http::status::method_not_allowed, "Use GET.");
+    json::array leaders, achievements;
+    const MoonLeader* mine = nullptr;
+    const auto all = store_.moon_leaders(10, user->id);
+    for (const auto& leader : all) {
+        if (leader.user_id == user->id) mine = &leader;
+        const auto earned = std::count_if(moon_stats::kAchievements.begin(), moon_stats::kAchievements.end(),
+                                          [&](const auto& a) { return moon_stats::count(leader.player, leader.stats, a.stat) >= a.goal; });
+        leaders.push_back({{"rank", leader.rank}, {"name", leader.player.name}, {"colour", leader.player.colour}, {"score", leader.player.score},
+                           {"tasks", moon_stats::count(leader.player, leader.stats, Stat::tasks)},
+                           {"found", __builtin_popcount(leader.player.found)}, {"achievements", static_cast<std::int64_t>(earned)}, {"you", leader.user_id == user->id}});
+    }
+    for (const auto& a : moon_stats::kAchievements)
+        achievements.push_back({{"name", a.name}, {"how", a.how}, {"goal", a.goal},
+                                {"count", mine ? std::min(a.goal, moon_stats::count(mine->player, mine->stats, a.stat)) : 0}});
+    return api::reply(http::status::ok, {{"leaders", std::move(leaders)}, {"achievements", std::move(achievements)}, {"landmarks", world::kLandmarkCount}});
 }
 
 std::variant<Response, SocketEvents> Moon::join(const RequestHeader& req) {

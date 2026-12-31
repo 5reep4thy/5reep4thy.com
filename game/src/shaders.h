@@ -13,7 +13,7 @@ inline constexpr const char* kLight = R"(
 uniform vec3 sun, camera, earth;
 uniform mat4 cascade[3]; uniform vec3 cascadeEnd, cascadeTexel;
 uniform sampler2DArrayShadow shadows; uniform sampler2D farShadow; uniform float worldSize;
-uniform int lamps; uniform vec3 lampAt[6], lampTo[6]; uniform vec2 lampShape[6];
+uniform int lamps; uniform vec3 lampAt[6], lampTo[6], lampColor[6]; uniform vec2 lampShape[6];
 float hash2(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 float sunlight(vec3 at, vec3 normal) {
   vec3 world = at + camera;
@@ -37,7 +37,7 @@ vec3 lamplight(vec3 at, vec3 normal) {
   for (int i = 0; i < lamps; i++) {
     vec3 to = lampAt[i] - at; float d = length(to); to /= d;
     float cone = smoothstep(lampShape[i].x, mix(lampShape[i].x, 1.0, 0.6), dot(-to, lampTo[i]));
-    sum += vec3(1.0, 0.93, 0.8) * lampShape[i].y * cone * (0.25 + 0.75 * max(dot(normal, to), 0.0)) * step(0.0, dot(normal, to) + 0.1) / (1.0 + d * d * 0.02);
+    sum += lampColor[i] * lampShape[i].y * cone * (0.25 + 0.75 * max(dot(normal, to), 0.0)) * step(0.0, dot(normal, to) + 0.1) / (1.0 + d * d * 0.02);
   }
   return sum;
 }

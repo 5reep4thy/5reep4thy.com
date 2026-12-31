@@ -1,6 +1,6 @@
 // The maps and the compass, drawn from above with north up. The game works out the relief.
 const world = 8192, shown = 6600;  // metres across the relief, and across the large map
-const onRim = ["task", "base", "ping", "sos", "station"];
+const onRim = ["task", "base", "ping", "sos", "station", "site"];
 let relief;
 
 export function setRelief(pixels, size) {
@@ -10,7 +10,7 @@ export function setRelief(pixels, size) {
 
 function dot(context, x, y, { kind, color }, scale) {
   context.beginPath();
-  if (kind === "task") {
+  if (kind === "task" || kind === "site") {
     context.moveTo(x, y - 7 * scale); context.lineTo(x + 6 * scale, y); context.lineTo(x, y + 7 * scale); context.lineTo(x - 6 * scale, y);
     context.closePath();
   } else if (kind === "base") {
@@ -76,7 +76,7 @@ export function drawMap(canvas, { x, z, heading, places, me }) {
   context.font = "600 21px 'Avenir Next', 'Segoe UI', system-ui, sans-serif";
   context.textBaseline = "middle";
   for (const place of places) {
-    if (["item", "alien", "pylon", "helper", "breaker"].includes(place.kind)) continue;
+    if (["item", "alien", "pylon", "helper", "breaker", "lever", "thing"].includes(place.kind)) continue;
     dot(context, at(place.x), at(place.z), place, 1.6);
     if (place.kind === "rover") continue;
     context.lineWidth = 5;

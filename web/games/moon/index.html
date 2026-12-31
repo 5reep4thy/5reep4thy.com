@@ -36,7 +36,8 @@
           <dt>Bullet</dt><dd>Fire. Drag it to aim at the same time</dd>
           <dt>Arrows up</dt><dd>Jump. Hold for the jetpack, or to rise</dd>
           <dt>Yellow button</dt><dd>Appears when there is something to do. Hold or tap it as it says</dd>
-          <dt>Three dots</dt><dd>SOS, point, view, lamp and wave</dd>
+          <dt>Microphone</dt><dd>Hold to talk to the crew</dd>
+          <dt>Three dots</dt><dd>Crew and radio, records, SOS, point, view, lamp and wave</dd>
           <dt>Small map</dt><dd>Tap for the large one</dd>
         </dl>
         <dl id="keys">
@@ -49,13 +50,19 @@
           <dt>X</dt><dd>Send an SOS</dd>
           <dt>Q</dt><dd>Point something out to the others</dd>
           <dt>F, V, G</dt><dd>Lamp, camera, wave</dd>
+          <dt>C</dt><dd>Hold to talk to the crew</dd>
+          <dt>Tab</dt><dd>Crew and radio: who hears you, and whom you hear</dd>
+          <dt>L</dt><dd>Leaderboard and your achievements</dd>
           <dt>M</dt><dd>Map</dd>
           <dt>Enter</dt><dd>Message the crew</dd>
         </dl>
         <p>Follow the columns of light to the tasks. Many need several people with different jobs, so talk to each other. Everyone works against the same clock.</p>
+        <p>With two or more people there are also missions for two places at once, marked A and B. Neither side can do them alone, so split up and use the radio.</p>
+        <p>The radio reaches everyone, or only the friends you pick. What you say is passed on through this site, and never stored.</p>
         <p class="keyboard">If your trackpad stops while you hold W, look around with the arrow keys and fire with R.</p>
         <p>Now and then an alien turns up. They go for whoever is nearest, but never come to the base. If you go down, someone has 40 seconds to help you up. Your suit holds nine minutes of oxygen, and refills at the base or in a rover.</p>
         <p>The rockets to the left of the landing pad go to the space station. <span class="keyboard">Hold W to climb, then fly where you look: S brakes, A and D slide, Space and Shift go up and down. V shows the docking camera.</span><span class="touch-only">Push the stick up to climb, then fly where you look. The arrows go up and down, and the eye shows the docking camera.</span> To dock, line up with a green ring, face it straight on and touch it at less than 2 m/s. <span class="keyboard">Hold Shift near the ground to land.</span><span class="touch-only">Hold the down arrows near the ground to land.</span></p>
+        <p>The way into the station is at the back of its hangar. Float through the garden, the laboratory, the quarters, the observatory, the ball court and the command deck, and try whatever has a name on it.</p>
       </details>
     </div>
   </main>
@@ -70,6 +77,8 @@
       <dl id="docking"><dt>To the port</dt><dd id="dock-distance"></dd><dt>Closing</dt><dd id="dock-speed"></dd><dt>Off centre</dt><dd id="dock-side"></dd><dt>Angle</dt><dd id="dock-angle"></dd></dl>
     </section>
     <section id="code" aria-label="Code" hidden><p>Press in this order</p><ol></ol></section>
+    <section id="bearings" aria-label="Bearings" hidden><p>Guide them to the nearest probe</p><ol></ol></section>
+    <section id="radio" aria-label="Radio"><ul></ul><p></p></section>
     <div id="compass" aria-hidden="true"><canvas width="720" height="52"></canvas></div>
 
     <section id="tasks" aria-label="Tasks">
@@ -111,8 +120,11 @@
       <button type="button" class="brake" data-hold="2" data-modes="1">Brake</button>
       <button type="button" class="dock" data-press="4" data-modes="3" aria-label="Docking camera"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12c3-5 6.500-7 10-7s7 2 10 7c-3 5-6.500 7-10 7s-7-2-10-7z"/><circle cx="12" cy="12" r="3"/></svg></button>
       <button type="button" class="sos" data-press="32" hidden>SOS</button>
+      <button type="button" class="talk" aria-label="Hold to talk"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5.500 11a6.500 6.500 0 0 0 13 0M12 17.500V21"/></svg></button>
       <button type="button" class="more" aria-label="More" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><circle class="full" cx="5" cy="12" r="2"/><circle class="full" cx="12" cy="12" r="2"/><circle class="full" cx="19" cy="12" r="2"/></svg></button>
       <div id="more" hidden>
+        <button type="button" data-do="people">Crew</button>
+        <button type="button" data-do="records">Records</button>
         <button type="button" data-press="32">SOS</button>
         <button type="button" data-press="16">Point</button>
         <button type="button" data-press="4">View</button>
@@ -130,12 +142,38 @@
     <p>Click the map to point a place out to the crew. <button type="button" class="quiet" data-close>Close</button></p>
   </dialog>
 
+  <dialog id="records" aria-labelledby="records-title">
+    <h2 id="records-title">Leaderboard</h2>
+    <p role="status"></p>
+    <table>
+      <thead><tr><th scope="col">Place</th><th scope="col">Callsign</th><th scope="col">Score</th><th scope="col">Tasks</th><th scope="col">Landmarks</th><th scope="col">Achievements</th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <h2>Your achievements <small id="medal-count"></small></h2>
+    <ul id="medals"></ul>
+    <p class="actions"><button type="button" class="primary" data-close>Close</button></p>
+  </dialog>
+
+  <dialog id="people" aria-labelledby="people-title" tabindex="-1">
+    <h2 id="people-title">Crew and radio</h2>
+    <p id="radio-trouble" class="form-error" role="alert" hidden></p>
+    <form>
+      <label>Microphone <select name="mic"><option value="hold">Hold to talk</option><option value="open">Open, when you speak</option><option value="off">Off</option></select></label>
+      <label>Talk to <select name="to"><option value="all">Everyone</option><option value="friends">Only friends</option></select></label>
+      <label>Listen to <select name="hear"><option value="all">Everyone</option><option value="friends">Only friends</option></select></label>
+      <label>Radio volume <input type="range" name="volume" min="0" max="1.5" step="0.05"></label>
+    </form>
+    <ul></ul>
+    <p class="actions"><button type="button" class="primary" data-close>Close</button></p>
+  </dialog>
+
   <dialog id="menu" aria-labelledby="menu-title">
     <h2 id="menu-title">Paused</h2>
     <p>The others carry on without you.</p>
     <label>Graphics <select id="quality"><option value="0">Fast</option><option value="1">Balanced</option><option value="2" selected>Best</option></select></label>
     <label>Mouse speed <input type="range" id="sensitivity" min="0.3" max="2.5" step="0.1" value="1"></label>
     <label>Sound <input type="range" id="volume" min="0" max="1" step="0.05" value="0.6"></label>
+    <p class="actions"><button type="button" class="secondary" data-open="people">Crew and radio</button> <button type="button" class="secondary" data-open="records">Leaderboard</button></p>
     <p class="actions"><button type="button" class="primary" data-close>Continue</button> <a class="secondary" href="/games/">Leave</a></p>
   </dialog>
 </body>

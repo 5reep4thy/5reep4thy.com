@@ -4,6 +4,8 @@
 
 #include <station.h>
 
+#include <array>
+
 // The station, and what flies to it.
 namespace space {
 
@@ -13,6 +15,19 @@ bool push_out(Vec3& at, float radius, Vec3* normal = nullptr);
 // How far along `ahead` the station is, or `most`.
 float reach(Vec3 from, Vec3 ahead, float most);
 void draw(Renderer& renderer, float time);
+
+// What can change inside, as the server last said, and how it moves here in between.
+struct Inside {
+    std::array<std::uint8_t, station::kThingCount> states{};
+    std::array<float, station::kThingCount> touched{};  // seconds since someone used it
+    Vec3 ball, ball_speed, ball_told;
+    Quat ball_turned;
+
+    Inside() { touched.fill(100), ball = ball_told = vec(station::at(station::kRooms[station::kCourt].middle)); }
+    void step(float dt);
+    void draw(Renderer& renderer, float time) const;
+    std::uint8_t state(station::Use use) const;
+};
 
 }  // namespace space
 

@@ -2,7 +2,6 @@
 
 #include "accounts_api.h"
 #include "server.h"
-#include "store.h"
 
 #include <cstdint>
 #include <filesystem>
@@ -22,7 +21,7 @@ public:
         std::uint16_t port;  // where it answers on this machine
     };
     // Without settings there is no photo server.
-    PhotosApi(AccountsApi& accounts, Store& store, std::optional<Settings> settings);
+    PhotosApi(AccountsApi& accounts, std::optional<Settings> settings);
 
     Response handle(const Request& req);
 
@@ -30,6 +29,5 @@ private:
     Response state() const;
 
     AccountsApi& accounts_;
-    Store& store_;
     const std::optional<Settings> settings_;
 };

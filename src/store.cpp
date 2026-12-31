@@ -50,7 +50,15 @@ private:
 constexpr std::int64_t kSessionIdle = 14 * 24 * 3600;
 constexpr std::int64_t kSessionMax = 30 * 24 * 3600;
 
-User read_user(const Statement& q) { return {q.integer(0), q.text(1), q.text(2), q.integer(3), {}, false}; }
+User read_user(const Statement& q) { return {q.integer(0), q.text(1), q.text(2), q.integer(3), {}, false, 0, 0}; }
+
+std::map<int, std::int64_t> read_moon_stats(sqlite3* db, std::int64_t user_id) {
+    Statement q(db, "SELECT stat, value FROM moon_stats WHERE user_id = ?");
+    q.bind(1, user_id);
+    std::map<int, std::int64_t> out;
+    while (q.step()) out[static_cast<int>(q.integer(0))] = q.integer(1);
+    return out;
+}
 
 }  // namespace
 
@@ -72,14 +80,19 @@ Store::Store(const std::filesystem::path& file) {
          " created_at INTEGER NOT NULL, last_used INTEGER NOT NULL)");
     exec("CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id)");
     // Whether the owner chose the current email, rather than the person themselves.
-    add_column("email_by_owner", "INTEGER NOT NULL DEFAULT 1");
-    add_column("google_id", "TEXT");
-    add_column("admin", "INTEGER NOT NULL DEFAULT 0");
+    add_column("users", "email_by_owner", "INTEGER NOT NULL DEFAULT 1");
+    add_column("users", "google_id", "TEXT");
+    add_column("users", "admin", "INTEGER NOT NULL DEFAULT 0");
+    add_column("sessions", "device", "TEXT NOT NULL DEFAULT ''");
     exec("CREATE UNIQUE INDEX IF NOT EXISTS users_google ON users(google_id)");
     exec("CREATE TABLE IF NOT EXISTS moon_players ("
          " user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,"
          " name TEXT NOT NULL UNIQUE COLLATE NOCASE, colour INTEGER NOT NULL,"
          " score INTEGER NOT NULL DEFAULT 0, found INTEGER NOT NULL DEFAULT 0)");
+    exec("CREATE TABLE IF NOT EXISTS moon_stats ("
+         " user_id INTEGER NOT NULL REFERENCES moon_players(user_id) ON DELETE CASCADE,"
+         " stat INTEGER NOT NULL, value INTEGER NOT NULL, PRIMARY KEY (user_id, stat)) WITHOUT ROWID");
+    exec("CREATE INDEX IF NOT EXISTS moon_players_score ON moon_players(score)");
     exec("CREATE TABLE IF NOT EXISTS moon_world (id INTEGER PRIMARY KEY CHECK (id = 1), tasks_done INTEGER NOT NULL)");
     exec("INSERT OR IGNORE INTO moon_world VALUES (1, 0)");
     exec("CREATE TABLE IF NOT EXISTS moon_built (id INTEGER PRIMARY KEY, kind INTEGER NOT NULL, x INTEGER NOT NULL, z INTEGER NOT NULL)");
@@ -92,9 +105,9 @@ void Store::exec(const char* sql) {
         throw std::runtime_error(std::string("sqlite: ") + sqlite3_errmsg(db_));
 }
 
-void Store::add_column(const std::string& name, const std::string& type) {
-    Statement q(db_, "SELECT 1 FROM pragma_table_info('users') WHERE name = ?");
-    if (!q.bind(1, name).step()) exec(("ALTER TABLE users ADD COLUMN " + name + " " + type).c_str());
+void Store::add_column(const std::string& table, const std::string& name, const std::string& type) {
+    Statement q(db_, "SELECT 1 FROM pragma_table_info(?) WHERE name = ?");
+    if (!q.bind(1, table).bind(2, name).step()) exec(("ALTER TABLE " + table + " ADD COLUMN " + name + " " + type).c_str());
 }
 
 std::optional<User> Store::user_by_google(const std::string& google_id, const std::string& email) {
@@ -116,14 +129,20 @@ std::optional<User> Store::user_by_email(const std::string& email) {
 }
 
 std::vector<User> Store::users() {
+    const std::int64_t now = std::time(nullptr);
     std::lock_guard lock(mutex_);
-    Statement q(db_, "SELECT id, email, password_hash, created_at, CASE WHEN google_id IS NOT NULL THEN 'linked'"
-                     " WHEN email_by_owner THEN 'allowed' ELSE 'no' END, admin FROM users ORDER BY id");
+    Statement q(db_, "SELECT u.id, u.email, u.password_hash, u.created_at, CASE WHEN u.google_id IS NOT NULL THEN 'linked'"
+                     " WHEN u.email_by_owner THEN 'allowed' ELSE 'no' END, u.admin, COUNT(s.user_id), COALESCE(MAX(s.last_used), 0)"
+                     " FROM users u LEFT JOIN sessions s ON s.user_id = u.id AND s.last_used >= ? AND s.created_at >= ?"
+                     " GROUP BY u.id ORDER BY u.id");
+    q.bind(1, now - kSessionIdle).bind(2, now - kSessionMax);
     std::vector<User> out;
     while (q.step()) {
         out.push_back(read_user(q));
         out.back().google = q.text(4);
         out.back().admin = q.integer(5) != 0;
+        out.back().devices = q.integer(6);
+        out.back().last_seen = q.integer(7);
     }
     return out;
 }
@@ -181,19 +200,26 @@ bool Store::is_admin(std::int64_t user_id) {
     return q.bind(1, user_id).step();
 }
 
+bool Store::has_owners_email(std::int64_t user_id) {
+    std::lock_guard lock(mutex_);
+    Statement q(db_, "SELECT 1 FROM users WHERE id = ? AND email_by_owner = 1");
+    return q.bind(1, user_id).step();
+}
+
 void Store::set_admin(std::int64_t user_id, bool admin) {
     std::lock_guard lock(mutex_);
     Statement q(db_, "UPDATE users SET admin = ? WHERE id = ?");
     q.bind(1, std::int64_t{admin}).bind(2, user_id).step();
 }
 
-bool Store::create_session(const User& user, const std::string& token_hash) {
+bool Store::create_session(const User& user, const std::string& token_hash, const std::string& device) {
     const std::int64_t now = std::time(nullptr);
     std::lock_guard lock(mutex_);
     Statement expired(db_, "DELETE FROM sessions WHERE last_used < ? OR created_at < ?");
     expired.bind(1, now - kSessionIdle).bind(2, now - kSessionMax).step();
-    Statement q(db_, "INSERT INTO sessions SELECT ?, id, ?, ? FROM users WHERE id = ? AND password_hash = ?");
-    q.bind(1, token_hash).bind(2, now).bind(3, now).bind(4, user.id).bind(5, user.password_hash).step();
+    Statement q(db_, "INSERT INTO sessions (token_hash, user_id, created_at, last_used, device)"
+                     " SELECT ?, id, ?, ?, ? FROM users WHERE id = ? AND password_hash = ?");
+    q.bind(1, token_hash).bind(2, now).bind(3, now).bind(4, device).bind(5, user.id).bind(6, user.password_hash).step();
     return sqlite3_changes(db_) == 1;
 }
 
@@ -219,6 +245,31 @@ void Store::delete_session(const std::string& token_hash) {
     q.bind(1, token_hash).step();
 }
 
+std::vector<Device> Store::devices(std::int64_t user_id) {
+    const std::int64_t now = std::time(nullptr);
+    std::lock_guard lock(mutex_);
+    Statement q(db_, "SELECT token_hash, device, created_at, last_used FROM sessions"
+                     " WHERE user_id = ? AND last_used >= ? AND created_at >= ? ORDER BY last_used DESC, created_at DESC");
+    q.bind(1, user_id).bind(2, now - kSessionIdle).bind(3, now - kSessionMax);
+    std::vector<Device> out;
+    while (q.step()) out.push_back({device_id(q.text(0)), q.text(1), q.integer(2), q.integer(3)});
+    return out;
+}
+
+bool Store::delete_device(std::int64_t user_id, const std::string& id) {
+    std::lock_guard lock(mutex_);
+    Statement q(db_, "DELETE FROM sessions WHERE user_id = ? AND substr(token_hash, 1, 16) = ?");
+    q.bind(1, user_id).bind(2, id).step();
+    return sqlite3_changes(db_) > 0;
+}
+
+std::int64_t Store::delete_devices(std::int64_t user_id, const std::string& but) {
+    std::lock_guard lock(mutex_);
+    Statement q(db_, "DELETE FROM sessions WHERE user_id = ? AND substr(token_hash, 1, 16) <> ?");
+    q.bind(1, user_id).bind(2, but).step();
+    return sqlite3_changes(db_);
+}
+
 std::optional<MoonPlayer> Store::moon_player(std::int64_t user_id) {
     std::lock_guard lock(mutex_);
     Statement q(db_, "SELECT name, colour, score, found FROM moon_players WHERE user_id = ?");
@@ -240,6 +291,36 @@ void Store::add_moon_score(std::int64_t user_id, int points, std::uint32_t found
     std::lock_guard lock(mutex_);
     Statement q(db_, "UPDATE moon_players SET score = score + ?, found = found | ? WHERE user_id = ?");
     q.bind(1, std::int64_t{points}).bind(2, std::int64_t{found}).bind(3, user_id).step();
+}
+
+std::map<int, std::int64_t> Store::moon_stats(std::int64_t user_id) {
+    std::lock_guard lock(mutex_);
+    return read_moon_stats(db_, user_id);
+}
+
+void Store::add_moon_stat(std::int64_t user_id, int stat, std::int64_t much) {
+    std::lock_guard lock(mutex_);
+    // Nothing if the account was deleted while they played.
+    Statement q(db_, "INSERT INTO moon_stats SELECT user_id, ?2, ?3 FROM moon_players WHERE user_id = ?1"
+                     " ON CONFLICT(user_id, stat) DO UPDATE SET value = value + ?3");
+    q.bind(1, user_id).bind(2, std::int64_t{stat}).bind(3, much).step();
+}
+
+std::vector<MoonLeader> Store::moon_leaders(int most, std::int64_t user_id) {
+    std::lock_guard lock(mutex_);
+    std::vector<MoonLeader> out;
+    Statement q(db_, "SELECT * FROM (SELECT user_id, name, colour, score, found, RANK() OVER (ORDER BY score DESC) AS place,"
+                     " ROW_NUMBER() OVER (ORDER BY score DESC, user_id) AS line FROM moon_players WHERE score > 0 OR user_id = ?1)"
+                     " WHERE line <= ?2 OR user_id = ?1 ORDER BY line");
+    q.bind(1, user_id).bind(2, std::int64_t{most});
+    while (q.step()) {
+        MoonLeader leader;
+        leader.user_id = q.integer(0), leader.rank = q.integer(5);
+        leader.player = {q.text(1), static_cast<int>(q.integer(2)), q.integer(3), static_cast<std::uint32_t>(q.integer(4))};
+        out.push_back(std::move(leader));
+    }
+    for (auto& leader : out) leader.stats = read_moon_stats(db_, leader.user_id);
+    return out;
 }
 
 std::int64_t Store::moon_tasks_done() {

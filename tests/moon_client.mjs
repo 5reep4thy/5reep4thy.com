@@ -59,9 +59,9 @@ export async function account(SITE, name) {
 }
 
 // A small WebSocket client, as Node 18 has none. Resolves to the HTTP status if it is refused.
-export function open({ SITE, cookie }, { origin = SITE, version = 2 } = {}) {
+export function open({ SITE, cookie }, { origin = SITE, version = 4 } = {}) {
   const PORT = Number(new URL(SITE).port);
-  const p = { x: 0, y: 0, z: 0, orbit: 0, health: 100, aliens: new Map(), shots: [], sos: [], built: [], code: null, shift: null, id: 0, crew: [], people: new Map(), rovers: new Map(), tasks: [], chats: [], events: [], pings: [], found: 0, placed: 0, goodbye: null, closed: false, snapshots: 0, working: [0, 0] };
+  const p = { x: 0, y: 0, z: 0, orbit: 0, health: 100, aliens: new Map(), shots: [], sos: [], built: [], code: null, shift: null, id: 0, crew: [], people: new Map(), rovers: new Map(), tasks: [], chats: [], events: [], voices: [], earned: [], bearings: null, things: [], used: [], ball: null, pings: [], found: 0, placed: 0, goodbye: null, closed: false, snapshots: 0, working: [0, 0] };
   return new Promise((resolve, reject) => {
     const socket = connect(PORT, "127.0.0.1", () => socket.write(`GET /api/moon/play HTTP/1.1\r\nHost: 127.0.0.1:${PORT}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n`
       + `Sec-WebSocket-Key: ${randomBytes(16).toString("base64")}\r\nSec-WebSocket-Version: 13\r\n${origin ? `Origin: ${origin}\r\n` : ""}Cookie: ${cookie}\r\n\r\n`));
@@ -74,6 +74,14 @@ export function open({ SITE, cookie }, { origin = SITE, version = 2 } = {}) {
     p.send = (...bytes) => frame(2, Buffer.concat(bytes.map((b) => typeof b === "number" ? Buffer.from([b]) : b)));
     p.leave = () => socket.destroy();
     p.say = (text) => { const b = Buffer.from(text); p.send(3, b.length, b); };
+    p.talk = (speech = Buffer.alloc(244, 7)) => p.send(11, speech);
+    // Who to talk to and whom to hear, as player ids, or null for everyone.
+    p.radio = (talk, hear = null, muted = []) => {
+      const b = Buffer.alloc(8), bits = (ids) => ids.reduce((all, id) => (all | 1 << id - 1) >>> 0, 0);
+      b.writeUInt32LE(bits(talk ?? []), 0); b.writeUInt32LE(bits(hear ?? muted), 4);
+      p.send(12, (talk ? 0 : 1) | (hear ? 0 : 2), b);
+    };
+    p.use = (thing) => p.send(13, thing);
     p.shoot = (id, at) => { const b = Buffer.alloc(12); b.writeFloatLE(at.x, 0); b.writeFloatLE(at.y, 4); b.writeFloatLE(at.z, 8); p.send(7, id, b); };
     p.state = (y, { flags = 1, rover } = {}) => {
       const b = Buffer.alloc(19);
@@ -91,7 +99,7 @@ export function open({ SITE, cookie }, { origin = SITE, version = 2 } = {}) {
       const text = () => { const n = u8(); at += n; return b.toString("utf8", at - n, at); };
       switch (b[0]) {
         case 1: p.id = u8(); p.found = b.readUInt16LE(at); break;
-        case 2: p.crew = Array.from({ length: u8() }, () => ({ id: u8(), colour: u8(), score: u32(), name: text() })); break;
+        case 2: p.crew = Array.from({ length: u8() }, () => ({ id: u8(), colour: u8(), score: u32(), account: u32(), name: text() })); break;
         case 3: {
           p.snapshots++; u32(); p.people.clear();
           for (let n = u8(); n--;) { const id = u8(), x = f32(), y = f32(), z = f32(); at += 4; const flags = u8(); at += 2; const health = u8(); if (id === p.id) p.health = health; p.people.set(id, { x, y, z, flags, health, down: !!(flags & 64), orbit: !!(flags & 128) }); }
@@ -113,6 +121,12 @@ export function open({ SITE, cookie }, { origin = SITE, version = 2 } = {}) {
         case 12: p.shift = { left: b.readUInt16LE(at), done: b[at + 2], goal: b[at + 3] }; at += 4; break;
         case 13: p.code = { task: u8(), list: Array.from({ length: u8() }, u8) }; break;
         case 14: p.built = Array.from({ length: u8() }, () => ({ kind: u8(), x: f32(), z: f32() })); break;
+        case 15: p.voices.push({ id: u8(), some: u8(), speech: b.subarray(at) }); break;
+        case 16: p.earned.push([u8(), text()]); break;
+        case 17: p.bearings = { task: u8(), list: Array.from({ length: u8() }, () => ({ id: u8(), far: (at += 2, b.readUInt16LE(at - 2)), way: u8() })) }; break;
+        case 18: p.things = Array.from({ length: u8() }, u8); break;
+        case 19: p.used.push([u8(), u8(), u8()]); break;
+        case 20: p.ball = Array.from({ length: 6 }, f32); break;
       }
       assert.equal(at <= b.length, true, "short message " + b[0]);
     };

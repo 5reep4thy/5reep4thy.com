@@ -11,6 +11,7 @@ EM_JS(void, page_show, (const float* frame, int size, const float* labels, int c
 EM_JS(void, page_loading, (float part), { Module.page.loading(part); });
 EM_JS(void, page_ready, (const uint8_t* relief, int size), { Module.page.ready(HEAPU8.slice(relief, relief + size * size * 4), size); });
 EM_JS(void, page_message, (const char* json), { Module.page.message(JSON.parse(UTF8ToString(json))); });
+EM_JS(void, page_voice, (int id, int only_some, const char* speech, int size), { Module.page.voice(id, only_some !== 0, HEAPU8.slice(speech, speech + size)); });
 EM_JS(int, page_on_phone, (), { return Module.page.phone ? 1 : 0; });
 // clang-format on
 
@@ -24,6 +25,7 @@ void show(const Frame& frame, const Label* labels) {
 void loading(float part) { page_loading(part); }
 void ready(const std::uint8_t* relief, int size) { page_ready(relief, size); }
 void message(const char* json) { page_message(json); }
+void voice(int id, bool only_some, const char* speech, int size) { page_voice(id, only_some, speech, size); }
 bool on_phone() { return page_on_phone(); }
 
 }  // namespace ui

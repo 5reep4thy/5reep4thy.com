@@ -4,9 +4,11 @@
 
 #include <boost/json.hpp>
 
+#include <ctime>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 // What the parts of the JSON API have in common.
 namespace api {
@@ -28,6 +30,14 @@ void log(const std::string& line);
 // The same for something the owner should know about, such as a refused sign-in. The log
 // marks it as a warning, and alerts.cpp emails those.
 void alert(const std::string& line);
+
+// The last lines of both since the server started, oldest first, for the admin page.
+struct Line {
+    std::time_t time = 0;
+    bool alert = false;
+    std::string text;
+};
+std::vector<Line> recent();
 
 // The address a request came from, for the log.
 std::string visitor(const RequestHeader& req);

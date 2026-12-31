@@ -57,6 +57,7 @@
       <div class="who">
         <p>Signed in as <strong id="email"></strong></p>
         <p><a href="/files/">Open files</a></p>
+        <p id="to-admin" hidden><a href="/admin/">Admin page</a></p>
         <p><a href="/games/moon/">Play ChandraKon</a></p>
       </div>
 
@@ -66,6 +67,13 @@
         <p id="photos-state" role="status"></p>
         <p id="photos-open" hidden><a>Open photos</a></p>
         <p class="form-error" role="alert" hidden></p>
+      </section>
+
+      <section id="devices">
+        <h2>Signed-in devices</h2>
+        <ul></ul>
+        <p class="form-error" role="alert" hidden></p>
+        <button type="button" class="secondary" id="end-others" hidden>Sign out all other devices</button>
       </section>
 
       <form id="password">

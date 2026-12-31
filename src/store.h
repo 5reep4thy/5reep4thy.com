@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -16,6 +17,14 @@ struct User {
     std::int64_t created_at = 0;
     std::string google;  // "linked", "allowed" or "no"; only filled in by users()
     bool admin = false;  // only filled in by users()
+    std::int64_t devices = 0, last_seen = 0;  // sign-ins that still work; only filled in by users()
+};
+
+// One sign-in, on one browser.
+struct Device {
+    std::string id;    // names it without letting anyone use it
+    std::string name;  // such as "Chrome on Mac"
+    std::int64_t created_at = 0, last_used = 0;
 };
 
 struct MoonBuilt {
@@ -28,6 +37,12 @@ struct MoonPlayer {
     int colour = 0;
     std::int64_t score = 0;
     std::uint32_t found = 0;  // one bit per landmark
+};
+// Someone's place among the players, and what they have done: see Stat in moon_stats.h.
+struct MoonLeader {
+    std::int64_t user_id = 0, rank = 0;
+    MoonPlayer player;
+    std::map<int, std::int64_t> stats;
 };
 
 // Thread-safe SQLite storage for accounts and sign-in sessions. Passwords are only
@@ -50,6 +65,9 @@ public:
     bool set_email(std::int64_t user_id, const std::string& email);                // false if taken
     void delete_user(std::int64_t user_id);
     bool is_admin(std::int64_t user_id);
+    // Whether this is still the email the owner of the site gave the account. People can change
+    // theirs to any other without proving it is theirs, so only such an email says who someone is.
+    bool has_owners_email(std::int64_t user_id);
     void set_admin(std::int64_t user_id, bool admin);
 
     // Also signs the user out everywhere. False if the password was changed since
@@ -58,14 +76,23 @@ public:
 
     // False if the password was changed since `user` was read, so that a sign-in with
     // the old password cannot slip in behind a password change.
-    bool create_session(const User& user, const std::string& token_hash);
+    bool create_session(const User& user, const std::string& token_hash, const std::string& device);
     std::optional<User> user_by_session(const std::string& token_hash);
     void delete_session(const std::string& token_hash);
+    static std::string device_id(const std::string& token_hash) { return token_hash.substr(0, 16); }
+    std::vector<Device> devices(std::int64_t user_id);  // last used first
+    bool delete_device(std::int64_t user_id, const std::string& id);  // false if there is no such device
+    // Signs the user out everywhere, but for the device with this id if there is one.
+    std::int64_t delete_devices(std::int64_t user_id, const std::string& but = {});
 
     std::optional<MoonPlayer> moon_player(std::int64_t user_id);
     // Creates the player if needed. False if someone else has the name, in any case.
     bool name_moon_player(std::int64_t user_id, const std::string& name, int colour);
     void add_moon_score(std::int64_t user_id, int points, std::uint32_t found);
+    std::map<int, std::int64_t> moon_stats(std::int64_t user_id);
+    void add_moon_stat(std::int64_t user_id, int stat, std::int64_t much);
+    // The highest scores, and this user wherever they stand. Equal scores share a place.
+    std::vector<MoonLeader> moon_leaders(int most, std::int64_t user_id);
     std::int64_t moon_tasks_done();  // by everyone, ever
     void add_moon_task_done();
     // What the players have put up on the Moon, oldest first. Only the last ones are kept.
@@ -74,7 +101,7 @@ public:
 
 private:
     void exec(const char* sql);
-    void add_column(const std::string& name, const std::string& type);  // to users, unless it is there
+    void add_column(const std::string& table, const std::string& name, const std::string& type);  // unless it is there
 
     std::mutex mutex_;
     sqlite3* db_ = nullptr;
