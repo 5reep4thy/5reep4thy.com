@@ -130,6 +130,17 @@ void Shape::cloth(float width, float top, float bottom) {
     });
 }
 
+template <class F>
+void Shape::sew(int across, int along, float above, F place) {
+    for (const float side : {1.0f, -1.0f})
+        sheet(across, along, [&](float u, float v) -> Point {
+            const Vec3 q = place((u * 2 - 1) * side, v);
+            const float slope = (fold(q.x + 0.01f) - fold(q.x - 0.01f)) / 0.02f;
+            const Vec3 n = normalize({-slope, 0, 1}) * side;
+            return {Vec3{q.x, q.y, fold(q.x)} + n * above, n};
+        });
+}
+
 // A ball of triangles, pushed in and out and cut flat here and there.
 void Shape::stone(std::uint32_t seed, int detail, float roughness) {
     const float g = 1.618034f;
@@ -352,28 +363,48 @@ void lander_shape(Shape& s) {
     s.with({0.95f, 0.94f, 0.92f, 0, 0.9f}).put(move(spot(6.6f, 1.88f, 3))).box(spot(0.58f, 0.36f, 0.008f), 0.004f);
 }
 
-// The flag of India on a pole, held out by a rod as there is no wind. 3 by 2, as it should be.
+// A blue flag with a strawberry, on a pole. It is held out by a rod, as there is no wind.
 void flag_shape(Shape& s) {
     constexpr float kWide = 3.3f, kTall = 2.2f, kTop = 7.6f;
     s.with(kGrey).put({}).tube(0.5f, 0.35f, 0.25f, 20);
     s.with(kSteel).put({}).beam(spot(0, 0, 0), spot(0, kTop + 0.25f, 0), 0.055f, 14);
     s.beam(spot(0, kTop + 0.03f, 0), spot(kWide, kTop + 0.03f, 0), 0.018f);
     s.with(kFoil).put(move(spot(0, kTop + 0.32f, 0))).ball(spot(0.11f, 0.11f, 0.11f), 16);
-    const Mat4 at = move(spot(0.06f, kTop, 0));
-    const float band = kTall / 3;
     // Darker than on a screen, as the sun here is strong.
-    s.put(at).with({0.95f, 0.36f, 0.06f, 0, 0.85f}).cloth(kWide, 0, -band);
-    s.with({0.86f, 0.86f, 0.85f, 0, 0.85f}).cloth(kWide, -band, -2 * band);
-    s.with({0.02f, 0.42f, 0.2f, 0, 0.85f}).cloth(kWide, -2 * band, -kTall);
-    // The Ashoka Chakra: navy, 24 spokes, on both sides.
-    const float x = kWide / 2, slope = (Shape::fold(x + 0.01f) - Shape::fold(x - 0.01f)) / 0.02f, r = band * 0.44f;
-    const Mat4 wheel = at * move(spot(x, -kTall / 2, Shape::fold(x))) * turn_y(-std::atan(slope)) * turn_x(kPi / 2);
-    s.with({0.03f, 0.05f, 0.5f, 0, 0.8f}).put(wheel * scale(spot(1, 1.6f, 1))).ring(r, 0.022f, 48, 6);
-    s.ball(spot(0.05f, 0.022f, 0.05f), 14);
-    for (int i = 0; i < 24; ++i) {
-        const float a = static_cast<float>(i) * kPi / 12;
-        s.put(wheel).beam(spot(0, 0, 0), spot(r * std::cos(a), 0, r * std::sin(a)), 0.0095f, 5);
+    s.put(move(spot(0.06f, kTop, 0)));
+    s.with({0.03f, 0.16f, 0.62f, 0, 0.85f}).cloth(kWide, 0, -kTall);
+
+    // Everything below is measured from the middle of the flag.
+    const auto sew = [&](int across, int along, float above, auto place) {
+        s.sew(across, along, above, [&](float u, float v) { return place(u, v) + spot(kWide / 2, -kTall / 2, 0); });
+    };
+    // Half as wide as this, `t` of the way from the top to the tip.
+    const auto half = [](float t) { return 0.62f * std::pow(std::max(0.0f, std::sin(kPi * std::pow(t, 0.55f))), 0.75f); };
+    constexpr float kFrom = 0.5f, kLong = 1.35f;
+    s.with({0.8f, 0.03f, 0.06f, 0, 0.6f});
+    sew(20, 28, 0.012f, [&](float u, float v) {
+        const float t = 0.5f - 0.5f * std::cos(kPi * v);
+        return spot(u * half(t), kFrom - kLong * t, 0);
+    });
+    s.with({0.95f, 0.75f, 0.25f, 0, 0.6f});
+    for (int row = 0; row < 5; ++row) {
+        const int count = 5 - row;
+        const float t = 0.26f + 0.145f * static_cast<float>(row);
+        for (int i = 0; i < count; ++i) {
+            const float x = count == 1 ? 0 : (static_cast<float>(i) / static_cast<float>(count - 1) * 2 - 1) * half(t) * 0.74f, y = kFrom - kLong * t;
+            sew(4, 6, 0.018f, [&](float u, float v) { return spot(x + u * 0.026f * std::sin(kPi * v), y + 0.048f - 0.096f * v, 0); });
+        }
     }
+    // The leaves and the stalk.
+    s.with({0.05f, 0.45f, 0.1f, 0, 0.7f});
+    for (int i = 0; i < 5; ++i) {
+        const float a = (static_cast<float>(i) - 2) * 0.62f, length = i % 4 ? 0.44f : 0.52f, sa = std::sin(a), ca = std::cos(a);
+        sew(6, 10, 0.024f + 0.003f * static_cast<float>(i % 2), [&](float u, float v) {
+            const float w = u * 0.13f * std::pow(std::sin(kPi * std::pow(v, 0.8f)), 0.8f), d = v * length;
+            return spot(sa * d + ca * w, kFrom + 0.04f - ca * d + sa * w, 0);
+        });
+    }
+    sew(4, 6, 0.024f, [&](float u, float v) { return spot(0.09f * (1 - v) * (1 - v) + u * 0.035f, kFrom + 0.3f - 0.3f * v, 0); });
 }
 
 constexpr Paint kShell{0.27f, 0.2f, 0.36f, 0.25f, 0.3f}, kSkin{0.4f, 0.24f, 0.4f, 0, 0.45f}, kEye{1, 1, 1, 0, 0.3f, 0.9f, true};

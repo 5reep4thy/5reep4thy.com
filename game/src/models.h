@@ -39,6 +39,10 @@ public:
     void beam(Vec3 from, Vec3 to, float radius, int around = 8);
     void cloth(float width, float top, float bottom);  // hangs from y = 0 along x, in folds
     static float fold(float x) { return 0.07f * x * std::sin(x * 2.6f + 0.6f) * 0.6f; }  // how far out it is there
+    // Something thin on such a cloth, on both sides and following its folds: place(u, v) gives the
+    // point on the flat cloth, for u from -1 to 1 and v from 0 to 1.
+    template <class F>
+    void sew(int across, int along, float above, F place);
 
     std::vector<MeshVertex> vertices;
     std::vector<std::uint32_t> indices;
