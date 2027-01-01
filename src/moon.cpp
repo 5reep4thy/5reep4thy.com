@@ -686,7 +686,7 @@ private:
         if (drove) {
             r.state.speed = 0, r.state.steer = 0;
             const float ground = world::height(r.state.x, r.state.z) + 0.6f;
-            if (!rocket && r.state.y - ground > 0.6f) r.state.y = ground;
+            if (!rocket && r.state.y - ground > 0.25f) r.state.y = ground;
             // Someone who stays in it takes the wheel.
             const auto next = std::find_if(r.seats.begin(), r.seats.end(), [](auto s) { return s != 0; });
             if (next != r.seats.end()) {
@@ -1029,8 +1029,9 @@ private:
             return hit.left <= 0;
         });
         for (const auto& hit : down) {
+            const float ground = world::height(hit.x, hit.z);
             for (auto& [id, p] : players_) {
-                const float far = distance(p.state.x, p.state.z, hit.x, hit.z);
+                const float far = std::hypot(p.state.x - hit.x, p.state.y - ground, p.state.z - hit.z);
                 if (far > outpost::kBlast || p.orbit || p.cave || station::is_rocket(p.rover) || std::hypot(p.state.x, p.state.z) < kSafe || in_room(p.state.x, p.state.z)) continue;
                 hurt(id, 45 * (1 - far / outpost::kBlast) + 8);
             }

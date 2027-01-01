@@ -55,12 +55,13 @@ Scenery::Scenery() : boulders_{24, 230, 13, 0.14f, 2.3f, 900, {}}, pebbles_{4, 2
     solid(1, fx + 26, fz + 20, 1.4f, 1);
     for (const auto& thing : outpost::kFar) {
         const auto p = outpost::at(thing);
+        const float h = world::height(p.x, p.z);
         switch (thing.kind) {
-            case outpost::FarKind::power: part(1, model::reactor, p.x, p.z, 0, 0.6f), solid(1, p.x, p.z, 1.3f, 2); break;
-            case outpost::FarKind::dish: part(1, model::old_dish, p.x, p.z, p.x * 0.7f, 0.7f), solid(1, p.x, p.z, 1.7f, 5); break;
-            case outpost::FarKind::pod: part(1, model::lander, p.x, p.z, 0.6f, 0.6f), solid(1, p.x, p.z, 1.5f, 2.4f); break;
-            case outpost::FarKind::log: part(1, model::terminal, p.x, p.z), solid(1, p.x, p.z, 0.4f, 2); break;
-            case outpost::FarKind::listen: part(1, model::sensor, p.x, p.z, 0.8f), solid(1, p.x, p.z, 0.7f, 2.2f); break;
+            case outpost::FarKind::power: part(1, model::reactor, p.x, p.z, 0, 0.6f), solid(1, p.x, p.z, 1.3f, h + 2); break;
+            case outpost::FarKind::dish: part(1, model::old_dish, p.x, p.z, p.x * 0.7f, 0.7f), solid(1, p.x, p.z, 1.7f, h + 5); break;
+            case outpost::FarKind::pod: part(1, model::lander, p.x, p.z, 0.6f, 0.6f), solid(1, p.x, p.z, 1.5f, h + 2.4f); break;
+            case outpost::FarKind::log: part(1, model::terminal, p.x, p.z), solid(1, p.x, p.z, 0.4f, h + 2); break;
+            case outpost::FarKind::listen: part(1, model::sensor, p.x, p.z, 0.8f), solid(1, p.x, p.z, 0.7f, h + 2.2f); break;
         }
     }
     add_landmarks();

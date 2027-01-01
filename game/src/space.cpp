@@ -204,6 +204,7 @@ float Rocket::fly(const Controls& c, float dt) {
     at += velocity * dt;
 
     float hit = 0;
+    ground_hit = false;
     for (const float along : {station::kNose - 0.7f, 1.5f, -1.7f, -3.9f}) {
         const Vec3 before = at + ahead * along;
         Vec3 p = before, normal;
@@ -215,9 +216,13 @@ float Rocket::fly(const Controls& c, float dt) {
     // Lying over, less of it is under the middle.
     const float under = mix(1.6f, station::kTail, std::abs(ahead.y)) + 0.15f, floor = world::height(at.x, at.z) + under;
     if (at.y <= floor) {
-        if (velocity.y < -6) hit = std::max(hit, -velocity.y);
+        // Not along the ground but into it, which for a mountain is mostly forwards.
+        const Vec3 out = normalize({world::height(at.x - 3, at.z) - world::height(at.x + 3, at.z), 6, world::height(at.x, at.z - 3) - world::height(at.x, at.z + 3)});
+        if (const float into = -dot(velocity, out); into > 0) {
+            if (into > 6) hit = std::max(hit, into), ground_hit = true;
+            velocity += out * (into * (into > 6 ? 1.3f : 1.0f));
+        }
         at.y = floor;
-        velocity.y = std::max(velocity.y, 0.0f);
         const float hold = std::exp(-4 * dt);
         velocity.x *= hold, velocity.z *= hold;
         // Standing up again, whatever happened.

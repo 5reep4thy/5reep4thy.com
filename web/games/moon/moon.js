@@ -473,8 +473,8 @@ const receive = {
   code({ task, list }) { showCode(list, tasks.get(task)?.kind === 12 ? "Tell the other site to press" : "Press in this order"); },
   fired() { shots++; zap(0.1); },
   shot() { zap(0.04); },
-  bump({ speed }) {
-    notice(`Hit at ${speed.toFixed(1)} m/s. Dock at less than 2 m/s.`, true);
+  bump({ speed, ground }) {
+    notice(ground ? `You hit the ground at ${Math.round(speed)} m/s` : `Hit at ${speed.toFixed(1)} m/s. Dock at less than 2 m/s.`, true);
     play([[90, 0], [70, 0.05]], 0.16);
   },
   ping({ id }) {

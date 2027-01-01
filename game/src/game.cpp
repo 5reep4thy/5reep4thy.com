@@ -183,6 +183,7 @@ private:
     void use_tool();
     void plan(const ui::Input& input);  // where it will stand, while building
     bool pulled(float dt);              // by the hook
+    void keep_apart();                  // the rover they drive, and the others
     bool on_grid() const;
     void find_work(const ui::Input& input, float dt);
     void update_others(float dt);
@@ -670,8 +671,11 @@ void Game::receive_snapshot(Reader& in) {
             const Vec3 side = rotate(r->rover.turned, {-1.9f, 0, 0});
             me_.at = r->rover.at + Vec3{side.x, 0, side.z};
             scenery_.push_out(me_.at, 0.35f, kStepHeight);
-            me_.at.y = scenery_.floor(me_.at.x, me_.at.z, r->rover.at.y + 1);
-            velocity_ = {r->rover.velocity.x * 0.5f, 0, r->rover.velocity.z * 0.5f};
+            // In the middle of a jump they fall from there.
+            const float floor = scenery_.floor(me_.at.x, me_.at.z, r->rover.at.y + 1), y = r->rover.at.y - 0.5f;
+            me_.grounded = y - floor < 0.5f;
+            me_.at.y = me_.grounded ? floor : y;
+            velocity_ = {r->rover.velocity.x * 0.5f, me_.grounded ? 0 : r->rover.velocity.y, r->rover.velocity.z * 0.5f};
             me_.yaw = look_yaw_;
         }
     }
@@ -776,6 +780,22 @@ bool Game::pulled(float dt) {
     return true;
 }
 
+// Each driver works out their own half of a bump. Empty rovers stay where they are, like a wall that gives a little.
+void Game::keep_apart() {
+    Rover& mine = rovers_.at(my_rover_).rover;
+    for (const auto& [id, other] : rovers_) {
+        if (id == my_rover_) continue;
+        const bool rocket = station::is_rocket(id);
+        const Vec3 gap{mine.at.x - other.rover.at.x, 0, mine.at.z - other.rover.at.z};
+        const float far = length(gap), need = rocket ? 3.25f : 2.6f;
+        if (far >= need || far < 0.01f || std::abs(mine.at.y - other.rover.at.y) > (rocket ? 6 : 1.6f)) continue;
+        const Vec3 out = gap * (1 / far);
+        mine.at += out * (need - far);
+        const bool driven = !rocket && other.rover.occupied;
+        if (const float into = dot(mine.velocity - (driven ? other.rover.velocity : Vec3{}), out); into < 0) mine.velocity = mine.velocity - out * (into * (driven ? 0.65f : 1.25f));
+    }
+}
+
 void Game::walk(const ui::Input& input, float dt) {
     const int held = static_cast<int>(input.held);
     const Vec3 ahead{-std::sin(look_yaw_), 0, -std::cos(look_yaw_)}, right{-ahead.z, 0, ahead.x};
@@ -791,6 +811,8 @@ void Game::walk(const ui::Input& input, float dt) {
     const Vec3 normal = normalize({world::height(me_.at.x - 0.4f, me_.at.z) - world::height(me_.at.x + 0.4f, me_.at.z), 0.8f,
                                    world::height(me_.at.x, me_.at.z - 0.4f) - world::height(me_.at.x, me_.at.z + 0.4f)});
     const bool steep = !cave_ && normal.y < 0.62f && floor <= world::height(me_.at.x, me_.at.z) + 0.01f;
+    if (steep && me_.grounded)  // too steep to walk up
+        if (const Vec3 down = normalize({normal.x, 0, normal.z}); dot(wish, down) < 0) wish = wish - down * dot(wish, down);
     if (pulled(dt)) {
         me_.jet = false;
     } else if (me_.grounded) {
@@ -811,8 +833,7 @@ void Game::walk(const ui::Input& input, float dt) {
         Vec3 flat = rotate(around({0, 1, 0}, angle), {velocity_.x, 0, velocity_.z});
         const float pace = length(flat);
         if (me_.jet) {
-            const Vec3 to = much > 0.01f ? wish : ahead;
-            flat = mix(flat, to * std::max(pace, much > 0.01f ? 7.5f : 3.0f), ease(1.9f, dt));
+            if (much > 0.01f) flat = mix(flat, wish * std::max(pace, 7.5f), ease(1.9f, dt));  // otherwise straight up
         } else if (much > 0.01f) {
             flat = mix(flat, wish * std::max(pace, 1.6f), ease(1.3f, dt));
         }
@@ -828,6 +849,7 @@ void Game::walk(const ui::Input& input, float dt) {
     held_jump_ = jump ? held_jump_ + dt : 0;
 
     me_.at += Vec3{velocity_.x * dt, velocity_.y * dt, velocity_.z * dt};
+    const Vec3 free = me_.at;
     if (cave_) {
         cave::push_out(me_.at.x, me_.at.z, cavern_.open);
         if (const float roof = cave::at(me_.at.x, me_.at.z).roof - 1.95f; me_.at.y > roof) me_.at.y = roof, velocity_.y = std::min(velocity_.y, 0.0f);
@@ -848,6 +870,11 @@ void Game::walk(const ui::Input& input, float dt) {
             me_.at.x = to.x, me_.at.z = to.z;
         }
     if (!cave_) world::keep_in(me_.at.x, me_.at.z);
+    // Whatever is in the way takes the speed towards it.
+    if (const Vec3 back{me_.at.x - free.x, 0, me_.at.z - free.z}; length(back) > 1e-4f) {
+        const Vec3 out = normalize(back);
+        velocity_ = velocity_ - out * std::min(0.0f, dot(velocity_, out));
+    }
 
     const float below = floor_at(kStepHeight + 0.3f);
     if (me_.grounded) {
@@ -904,7 +931,7 @@ void Game::fly(const ui::Input& input, float dt) {
     const float hit = r.fly({input.forward, input.right, (held & ui::jump) != 0, (held & ui::sprint) != 0, look_yaw_, look_pitch_}, dt);
     if (hit > station::kDockSpeed && now_ - bumped_ > 1.5) {
         bumped_ = now_;
-        tell("bump", ",\"speed\":" + number(hit));
+        tell("bump", ",\"speed\":" + number(hit) + ",\"ground\":" + (r.ground_hit ? "true" : "false"));
     }
 }
 
@@ -1711,8 +1738,10 @@ void Game::frame() {
         for (; parts > 0; --parts) {
             if (in_rocket()) {
                 if (drives) fly(input, part);
-            } else if (drives) mine()->rover.drive(scenery_, input.forward, input.right, static_cast<int>(input.held) & ui::brake, part);
-            else if (orbit_) float_about(input, part);
+            } else if (drives) {
+                mine()->rover.drive(scenery_, input.forward, input.right, static_cast<int>(input.held) & ui::brake, part);
+                keep_apart();
+            } else if (orbit_) float_about(input, part);
             else if (!my_rover_) walk(input, part);
         }
         breathe(dt);

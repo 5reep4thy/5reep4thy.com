@@ -25,16 +25,23 @@ function flat(x, z, radius) {
   return spots[i];
 }
 
-part("the sun moves; meteors fall near people and leave something to take", async (a, b) => {
+part("the sun moves; meteors fall near people and leave something to take", async (a, b, _, high) => {
   const first = await until("the sky", () => a.sky);
   assert.ok(first.time >= 0 && first.time < 1);
   await go(a, 110, 20);
   const stop = idle(a);
+  // Someone far above, on a jetpack, where a blast on the ground does not reach.
+  await go(high, -110, 40);
+  const ground = heights([[high.x, high.z]])[0];
+  for (let up = 0; up <= 60; up += 3) high.state(ground + up, { flags: 0 }), await sleep(85);
+  const hover = setInterval(() => high.state(ground + 60, { flags: 0 }), 300);
   await until("the shower", () => a.sky.event === 1 && a.sky.stage === 2);
   await until("meteors", () => a.strikes.length > 5, 15000);
   for (const s of a.strikes) assert.ok(Math.hypot(s.x, s.z) > 45 && s.ms > 1000, "one fell on the base, or without warning");
   await until("its end", () => a.sky.stage === 0, 20000);
   assert.equal(b.health, 100, "hurt at the base");
+  assert.equal(high.health, 100, "hurt 60 m up");
+  clearInterval(hover);
   const find = a.finds.find((f) => f.kind === 1), before = a.stock;
   assert.ok(find, "no meteorite");
   a.send(19, find.number);
@@ -45,7 +52,7 @@ part("the sun moves; meteors fall near people and leave something to take", asyn
   a.send(19, find.number);
   await until("the find", () => event(a, 18) && !b.finds.some((f) => f.number === find.number));
   await until("the stock", () => a.stock >= before + 5);
-}, { event: "m" });
+}, { event: "m", people: ["Ann", "Ben", "Cal"] });
 part("a solar flare silences the radio, except near an antenna", async (a, b) => {
   const [x, z] = flat(150, 20, 2);
   await Promise.all([go(a, x - 4, z), go(b, -120, 20)]);

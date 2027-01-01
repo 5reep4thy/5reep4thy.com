@@ -60,6 +60,8 @@ part("only whoever is at the terminal sees the code, and a wrong pylon changes i
   await Promise.all([go(a, task.x, task.z), go(b, task.items[1].x, task.items[1].z)]);
   stops.push(idle(a));
   await until("the code", () => a.code);
+  a.code = b.code = null;  // the way to the pylon may have led past the terminal
+  await until("the code again", () => a.code);
   assert.equal(b.code, null);
   const press = async (i) => {
     await go(b, task.items[i].x, task.items[i].z);

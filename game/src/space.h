@@ -38,6 +38,7 @@ struct Rocket {
     float burn = 0;     // how hard the engine works, from 0 to 1
     float puffing = 0;  // the small thrusters
     int docked = 0;
+    bool ground_hit = false;  // that the last hit was against the ground
 
     struct Controls {
         float forward, right;

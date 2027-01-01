@@ -163,15 +163,18 @@ void Rover::drive(Scenery& scenery, float throttle, float steering, bool brake, 
             const Vec3 along = normalize(ahead * std::cos(angle) - side * std::sin(angle)), across = cross(along, up);
             const float grip = std::min(press, 2.5f) * 3 + 0.35f, slide = dot(v, across), forward = dot(v, along);
             float drive = 0;
-            if (brake) drive = -forward * 1.4f;
+            // Firm down to a standstill, so that it stays put on a slope.
+            const auto firm = [](float v) { return std::copysign(std::min(std::abs(v) * 6, 0.9f), v); };
+            const float hold = firm(forward), across_it = std::abs(slide) > 0.35f ? slide * 2.6f : firm(slide);
+            if (brake) drive = std::abs(forward) > 0.65f ? -forward * 1.4f : -hold;
             else if (std::abs(throttle) > 0.05f) {
                 const float top = throttle > 0 ? 15.0f : 5.0f;
                 drive = std::abs(forward) < top || forward * throttle < 0 ? throttle * 0.95f : 0;
             } else {
-                drive = -forward * (std::abs(forward) < 1 ? 1.2f : 0.09f);
+                drive = std::abs(forward) < 0.5f ? -hold : -forward * 0.09f;
             }
             const Vec3 low = mix(contact, at, 0.72f);  // applied near the middle, so that it does not trip
-            force(low, across * std::clamp(-slide * 2.6f, -grip, grip) + along * std::clamp(drive, -grip, grip));
+            force(low, across * std::clamp(-across_it, -grip, grip) + along * std::clamp(drive, -grip, grip));
         }
         // The frame itself, when the wheels do not save it.
         for (const Vec3 corner : {Vec3{-0.7f, -0.05f, -1.75f}, {0.7f, -0.05f, -1.75f}, {-0.7f, -0.05f, 1.75f}, {0.7f, -0.05f, 1.75f}, {-0.62f, 1.45f, 1.2f}, {0.62f, 1.45f, 1.2f}, {-0.6f, 0.8f, -1.2f}, {0.6f, 0.8f, -1.2f}}) {
@@ -182,10 +185,11 @@ void Rover::drive(Scenery& scenery, float throttle, float steering, bool brake, 
             force(p, Vec3{-v.x * 0.8f, std::clamp(deep * 40 - v.y * 3, 0.0f, 16.0f), -v.z * 0.8f});
         }
         // On its side or roof for a while: help it up.
-        upside_down = up.y < 0.45f && length(velocity) < 3 ? upside_down + h : 0;
+        // Once begun, all the way, and slowly enough not to go over on the other side.
+        upside_down = up.y < (upside_down > 1.2f ? 0.9f : 0.45f) && length(velocity) < 3 ? upside_down + h : 0;
         if (upside_down > 1.2f) {
-            twist += cross(up, {0, 1, 0}) * 9 - spin * 1.5f + side * (up.y < -0.95f ? 2.0f : 0.0f);
-            push.y += 2.2f;
+            twist += cross(up, {0, 1, 0}) * 9 - spin * 6 + side * (up.y < -0.95f ? 2.0f : 0.0f);
+            if (at.y - world::height(at.x, at.z) < 1.3f) push.y += 2.2f;  // room to turn in
         }
         velocity += push * h;
         const Vec3 t = rotate(inverse(turned), twist);
