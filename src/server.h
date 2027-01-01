@@ -65,6 +65,7 @@ struct SocketEvents {
     std::function<void(std::shared_ptr<Socket>)> opened;
     std::function<void(std::string)> message;
     std::function<void()> closed;  // only if it was opened
+    std::size_t max_message = 1024;  // from the visitor, in bytes
 };
 
 // All of these are called from several threads at once.

@@ -2,6 +2,7 @@
 #include "accounts_api.h"
 #include "admin_api.h"
 #include "api.h"
+#include "chat.h"
 #include "crypto.h"
 #include "files_api.h"
 #include "moon.h"
@@ -98,6 +99,7 @@ int serve(Store& store, const fs::path& data) {
     const int threads = static_cast<int>(std::max(6u, std::thread::hardware_concurrency()));
     boost::asio::io_context io(threads);
     Moon moon(io, accounts, store);
+    Chat chat(env("SITE_CHAT_KEY", ""));
     AdminApi admin(accounts, store, shared, [&] { return moon.online(); });
     constexpr std::string_view files_prefix = "/api/files/";
     constexpr std::string_view shares_prefix = "/api/shares", shared_prefix = "/api/shared/";
@@ -130,6 +132,7 @@ int serve(Store& store, const fs::path& data) {
     };
     handlers.socket = [&](const RequestHeader& req) -> std::variant<Response, SocketEvents> {
         if (path_of(req) == "/api/moon/play") return moon.join(req);
+        if (path_of(req) == "/api/chat") return chat.join(req);
         return api::error(http::status::not_found, "No such endpoint.");
     };
     listen(io, bind, port, std::move(handlers));

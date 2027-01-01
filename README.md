@@ -29,6 +29,7 @@ The [game](#games) also needs [Emscripten](https://emscripten.org/) 6 (`brew ins
 | `SITE_PHOTOS_SWITCH` | | The file that holds `on` or `off` for the photo server. Without it there is no switch |
 | `SITE_PHOTOS_URL` | `http://localhost:2283` | Where people open the photo server |
 | `SITE_PHOTOS_PORT` | `2283` | Where it answers on this machine |
+| `SITE_CHAT_KEY` | | The key that phones need to use the [messenger's relay](#messenger). Without it the relay is off |
 | `SITE_WEB` | `web` | |
 
 ## Accounts
@@ -189,6 +190,20 @@ sudo 5reep4thy-com-admin make-admin someone@example.com
 
 This server only writes `on` or `off` to `/var/lib/5reep4thy-com-backend/photos-switch`. The `ormas.path` unit watches that file and does the rest, so the website needs no right to start or stop anything.
 
+## Messenger
+
+The relay for Guudam, a private messenger for Android (`../Android/Guudam`). It passes sealed packets between phones that are connected at the same moment.
+
+- It cannot read them, and never stores or logs anything: not the packets, nor who connected, from where or when. A packet for someone who is away is dropped, and the sender's phone keeps the message and tries again.
+- Phones do not sign in. They all send the same key, so the server cannot tell people apart by it. Whoever has the key can use the relay, but not read or find anyone's chats.
+- To turn it on, make a key and put it in `deploy/site.env` as `SITE_CHAT_KEY=...`, then deploy. To shut everyone out, change the key. The app then needs the new one, in Settings under Server.
+
+  ```bash
+  openssl rand -hex 16
+  ```
+
+- At most 200 phones can be connected, and each can send about 100 packets of 4 kB a second.
+
 ## Releases
 
 Anyone can download published builds, at `/releases/`. Only you can publish, from this computer:
@@ -342,6 +357,9 @@ node tests/google_test.mjs
 node tests/alerts_test.mjs
 ```
 ```bash
+node tests/chat_test.mjs
+```
+```bash
 node tests/moon_test.mjs
 ```
 ```bash
@@ -357,13 +375,14 @@ node tests/moon_cave_test.mjs
 node tests/moon_outside_test.mjs
 ```
 
-The first two start a separate server on a temporary database, the second also a stand-in for Google. The third uses a stand-in log and mail server, so it sends no email. The next two play the game's server side with made-up players: first who gets in and what they may do, then every task, the aliens and the station. The one after checks that every room of the station can be reached and that its walls have no holes. The next does the same for the tunnels, and then plays them with three people: signal, posts, the door and what is found. The last plays the events, tools, building, a race, a match and the far side. All of them can run at the same time. Needs Node 18 or newer and a finished build.
+The first two start a separate server on a temporary database, the second also a stand-in for Google. The third uses a stand-in log and mail server, so it sends no email. The fourth passes packets through the messenger's relay, and checks that nothing is logged or stored. The next two play the game's server side with made-up players: first who gets in and what they may do, then every task, the aliens and the station. The one after checks that every room of the station can be reached and that its walls have no holes. The next does the same for the tunnels, and then plays them with three people: signal, posts, the door and what is found. The last plays the events, tools, building, a race, a match and the far side. All of them can run at the same time. Needs Node 18 or newer and a finished build.
 
 ## Layout
 
 - `src/` server: `server` (HTTP), `static_files`, `accounts_api`, `files_api` (the shared folder and share links), `sending` (files in parts, and zips), `releases` (published builds), `photos_api` (the photo server's switch), `admin_api` (the admin page), `api` (what those share), `google` (Google sign-in), `accounts` (email and password rules), `store` (SQLite), `crypto`
 - `src/alerts.cpp` the separate program that emails critical events
 - `src/moon.cpp` the game's world on the server, `src/moon_stats.h` the achievements
+- `src/chat.cpp` the messenger's relay
 - `game/` the game itself: `shared/` (the terrain and the messages, used by the server too) and `src/` (graphics, movement, network)
 - `web/` homepage, with the about and contact sections; `sky.js` draws the scene in WebGL2, `phone.js` runs the sample phone
 - `web/releases/` published builds

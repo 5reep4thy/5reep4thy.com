@@ -35,7 +35,6 @@ constexpr std::size_t kMaxHeader = 16 * 1024;
 constexpr std::size_t kMaxBody = 16 * 1024;
 constexpr int kMaxConnections = 512;
 constexpr std::size_t kRoomCheckEvery = 16 * 1024 * 1024;
-constexpr std::size_t kMaxMessage = 1024;           // from a visitor, over a WebSocket
 constexpr std::size_t kMaxWaiting = 256 * 1024;     // a visitor this far behind is cut off
 constexpr auto kTimeout = 15s;
 constexpr auto kDownloadTimeout = 120s;  // for each piece; mobile networks and the tunnel can stall for a while
@@ -192,7 +191,7 @@ asio::awaitable<void> converse(Stream stream, const http::request<http::empty_bo
     const auto socket = std::make_shared<OpenSocket>(std::move(stream));
     auto& ws = socket->stream();
     ws.set_option(websocket::stream_base::timeout{kTimeout, 40s, true});  // pings, so a lost connection is noticed
-    ws.read_message_max(kMaxMessage);
+    ws.read_message_max(events.max_message);
     ws.binary(true);
     if (auto [error] = co_await ws.async_accept(request, use_tuple); error) co_return;
     const auto safely = [](const auto& call) {
