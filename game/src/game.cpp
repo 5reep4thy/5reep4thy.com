@@ -126,10 +126,16 @@ public:
         net_.connect();
     }
     void set_quality(int level) {
-        quality_ = light_ ? std::min(level, 1) : level;
+        quality_ = light_ && level == 2 ? 1 : level;  // the best is too much for a phone
         renderer_.set_quality(quality_);
         renderer_.set_scale(scale_ = 1);
         settled_ = 0, slow_ = 0.016f;
+    }
+    // How the player sees the world. `angle` is how much they see from top to bottom, in degrees,
+    // and `motion` how much walking moves the picture, from 0 to 1.
+    void set_view(bool first, float angle, float motion) {
+        first_person_ = first, motion_ = motion;
+        focal_ = 1 / std::tan(std::clamp(angle, 40.0f, 110.0f) * kPi / 360);
     }
     int width() const { return renderer_.width(); }
     void say(const char* text) { net_.send(Writer(ToServer::chat).text(text).take()); }
@@ -151,6 +157,10 @@ private:
     void find_work(const ui::Input& input, float dt);
     void update_others(float dt);
     void place_camera(const ui::Input& input, float dt);
+    void draw_hands(const ui::Input& input, float dt, float time);
+    float range(Vec3 from, Vec3 ahead, float most) const;  // to the first thing in the way
+    bool own_eyes() const { return joined_ && placed_ && first_person_ && !in_rocket() && !telescope_; }
+    bool can_aim() { return !down_ && !driving() && !in_rocket() && !me_.carries && !telescope_ && !work_task_; }
     void draw_tasks();
     // Its lens is under the station, or on top of it to look up, so that nothing is in the way.
     static Vec3 telescope_at(float pitch) { return space::vec(station::at(pitch < 0 ? station::Spot{0, -35, -42} : station::Spot{0, 29, -42})); }
@@ -200,6 +210,14 @@ private:
     bool was_driving_ = false;
     float look_yaw_ = 0.6f, look_pitch_ = -0.12f, distance_ = 4.4f, rover_distance_ = 8, still_ = 0;
     Vec3 pivot_;
+
+    bool nose_ = false;    // the camera in the nose of a rocket
+    bool wrist_on_ = false;
+    float focal_ = 1.35f, motion_ = 1, zoomed_ = 1;      // zoomed_: how much more than usual, right now
+    float sighted_ = 0, power_ = 2, range_ = -1;
+    float dip_ = 0, dip_speed_ = 0, roll_ = 0;           // the head, after a landing and when going sideways
+    Hands hands_;
+    double wrist_drawn_ = 0;
 
     std::map<int, Other> others_;
     std::map<int, SharedRover> rovers_;
@@ -566,7 +584,7 @@ void Game::walk(const ui::Input& input, float dt) {
     const float much = down_ ? 0 : std::min(length(wish), 1.0f);
     if (much > 0.01f) wish = normalize(wish);
     const bool runs = (held & ui::sprint) && !work_task_ && !me_.carries;
-    const float fastest = work_task_ ? 0 : runs ? 6.4f : 3.3f;
+    const float fastest = work_task_ ? 0 : sighted_ > 0.5f ? 2.0f : runs ? 6.4f : 3.3f;
     const bool jump = (held & ui::jump) && !down_;
 
     const auto floor_at = [&](float up) { return cave_ ? cave::at(me_.at.x, me_.at.z).floor : scenery_.floor(me_.at.x, me_.at.z, me_.at.y + up); };
@@ -638,6 +656,7 @@ void Game::walk(const ui::Input& input, float dt) {
         if (me_.at.y < below - 0.3f) me_.at.y = below - 0.3f;
         velocity_.y = 0;
     } else if (me_.at.y <= below) {
+        dip_speed_ = std::max(velocity_.y * 0.55f, -3.0f);
         if (velocity_.y < -1.5f) dust(me_.at, static_cast<int>(-velocity_.y * 4), 0.5f - velocity_.y * 0.22f);
         me_.at.y = below;
         velocity_.y = 0;
@@ -645,7 +664,7 @@ void Game::walk(const ui::Input& input, float dt) {
     }
 
     me_.speed = std::hypot(velocity_.x, velocity_.z);
-    if (first_person_ || work_task_ || aiming_ > 0 || me_.jet) me_.yaw = turn_to(me_.yaw, look_yaw_, ease(work_task_ || (me_.jet && aiming_ <= 0) ? 8 : 25, dt));
+    if (first_person_ || work_task_ || aiming_ > 0 || sighted_ > 0.3f || me_.jet) me_.yaw = turn_to(me_.yaw, look_yaw_, ease(work_task_ || (me_.jet && aiming_ <= 0) ? 8 : 25, dt));
     else if (much > 0.01f) me_.yaw = turn_to(me_.yaw, std::atan2(-wish.x, -wish.z), ease(9, dt));
 }
 
@@ -699,18 +718,27 @@ void Game::add_bolt(Vec3 from, Vec3 to, int colour, bool hit) {
     }
 }
 
+float Game::range(Vec3 from, Vec3 ahead, float most) const {
+    float far = cave_ ? cavern_.reach(from, ahead, std::min(most, 200.0f)) : space::reach(from, ahead, std::min(most, 400.0f));
+    if (!cave_ && most > 400 && far > 399) far = most;
+    if (!orbit_ && !cave_)
+        for (float d = 1; d < far; d += 0.4f + d * 0.01f)
+            if (const Vec3 p = from + ahead * d; p.y < world::height(p.x, p.z)) far = d;
+    return far;
+}
+
 void Game::shoot(const ui::Input& input, float dt) {
     reload_ = std::max(0.0f, reload_ - dt), aiming_ = std::max(0.0f, aiming_ - dt);
-    target_ = false;
+    target_ = false, range_ = -1;
+    hands_.kick = mix(hands_.kick, 0, ease(13, dt));
     if (down_ || driving() || in_rocket() || me_.carries || telescope_) return void(aiming_ = 0);
     // From the player on, not from the camera behind them.
     const Vec3 ahead = looking(), eye = renderer_.eye();
     const float start = std::max(0.0f, dot(me_.at + Vec3{0, 1.4f, 0} - eye, ahead));
     const Vec3 from = eye + ahead * start;
-    float far = cave_ ? cavern_.reach(from, ahead, kLaserRange) : space::reach(from, ahead, kLaserRange);
-    if (!orbit_ && !cave_)
-        for (float d = 1; d < far; d += 0.4f + d * 0.01f)
-            if (const Vec3 p = from + ahead * d; p.y < world::height(p.x, p.z)) far = d;
+    float far = range(from, ahead, kLaserRange);
+    if (sighted_ > 0.5f)
+        if (const float d = range(from, ahead, 4000); d < (orbit_ ? 399 : cave_ ? 199 : 3999)) range_ = d;
     int which = 0;
     for (const auto& [id, a] : aliens_) {
         const Vec3 to = a.middle() - from;
@@ -719,10 +747,12 @@ void Game::shoot(const ui::Input& input, float dt) {
         if (along > 0 && along < far + 1 && length(to - ahead * along) < a.size() * (light_ ? 1.8f : 1.1f) + along * 0.008f) far = std::max(0.5f, along - a.size() * 0.4f), which = id;
     }
     target_ = which != 0;
+    if (target_ && sighted_ > 0.5f) range_ = far;
     if (!(static_cast<int>(input.held) & ui::shoot) || reload_ > 0) return;
-    reload_ = kLaserEvery + 0.01f, aiming_ = 1.2f;
+    reload_ = kLaserEvery + 0.01f, aiming_ = 1.2f, hands_.kick = 1, wrist_on_ = false;
     const Vec3 to = from + ahead * far, right{std::cos(look_yaw_), 0, -std::sin(look_yaw_)};
-    const Vec3 gun = me_.at + Vec3{0, me_.seated ? 0.7f : 1.42f, 0} + right * 0.28f + ahead * 0.85f;
+    const Vec3 up = cross(right, ahead);
+    const Vec3 gun = own_eyes() ? eye + ahead * 0.9f + right * mix(0.17f, 0, sighted_) - up * mix(0.15f, 0.05f, sighted_) : me_.at + Vec3{0, me_.seated ? 0.7f : 1.42f, 0} + right * 0.28f + ahead * 0.85f;
     add_bolt(gun, to, me_.colour, which != 0);
     tell("fired");
     net_.send(Writer(ToServer::shoot).put(static_cast<std::uint8_t>(which)).put(to.x).put(to.y).put(to.z).take());
@@ -976,17 +1006,21 @@ void Game::place_camera(const ui::Input& input, float dt) {
         return;
     }
     const SharedRover* ride = mine();
-    const float calm = telescope_ ? 1.35f / telescope_zoom_ : 1;
+    const float calm = telescope_ ? 1.35f / telescope_zoom_ : 1 / zoomed_;
     look_yaw_ = std::remainder(look_yaw_ - input.look_x * calm, 2 * kPi);
     look_pitch_ = std::clamp(look_pitch_ - input.look_y * calm, -1.45f, 1.4f);
     if (telescope_) {
         telescope_zoom_ = std::clamp(telescope_zoom_ * std::exp(input.zoom * -0.12f + input.forward * dt * 1.2f), 2.5f, 40.0f);
-        me_.headless = false;
+        me_.headless = me_.armless = false;
         return renderer_.begin(telescope_at(look_pitch_), looking(), telescope_zoom_);
     }
     still_ = std::abs(input.look_x) + std::abs(input.look_y) > 1e-4f ? 0 : still_ + dt;
+    const bool sights = (static_cast<int>(input.held) & ui::sight) && can_aim();
+    sighted_ = std::clamp(sighted_ + (sights ? dt : -dt) / 0.16f, 0.0f, 1.0f);
+    if (sights) power_ = std::clamp(power_ * std::exp(input.zoom * -0.12f), 1.5f, 8.0f), wrist_on_ = false;
+    zoomed_ = mix(1, power_, world::smooth(0, 1, sighted_));
     float& distance = ride ? rover_distance_ : distance_;
-    distance = std::clamp(distance * std::exp(input.zoom * 0.12f), 1.6f, 16.0f);
+    if (!sights && !first_person_) distance = std::clamp(distance * std::exp(input.zoom * 0.12f), 1.6f, 16.0f);
     // Swing in behind, but for the driver only: passengers look where they like. A finger that is
     // lifted from a trackpad to start again is not a wish for this, so it takes a while.
     if (driving() && !in_rocket() && still_ > 3 && std::abs(ride->rover.speed) > 1.5f) {
@@ -998,9 +1032,9 @@ void Game::place_camera(const ui::Input& input, float dt) {
     const Vec3 right{std::cos(look_yaw_), 0, -std::sin(look_yaw_)};
     if (in_rocket()) {
         const Rocket& r = ride->rocket;
-        me_.headless = false;
+        me_.headless = me_.armless = false;
         // The camera in the nose is the one to dock with.
-        if (first_person_) return renderer_.begin(r.at + r.nose() * (station::kNose + 0.3f), r.docked ? ahead : std::abs(r.nose().y) > 0.97f ? normalize(r.nose() + Vec3{-std::sin(look_yaw_), 0, -std::cos(look_yaw_)} * 0.3f) : r.nose(), 1.2f);
+        if (nose_) return renderer_.begin(r.at + r.nose() * (station::kNose + 0.3f), r.docked ? ahead : std::abs(r.nose().y) > 0.97f ? normalize(r.nose() + Vec3{-std::sin(look_yaw_), 0, -std::cos(look_yaw_)} * 0.3f) : r.nose(), 1.2f);
         Vec3 eye = r.at + Vec3{0, 2.5f, 0} - ahead * (rover_distance_ * 2.6f);
         eye.y = std::max(eye.y, world::height(eye.x, eye.z) + 0.6f);
         pivot_ = me_.at;
@@ -1009,10 +1043,15 @@ void Game::place_camera(const ui::Input& input, float dt) {
     const Vec3 want = ride ? ride->rover.at + Vec3{0, 1.25f, 0} : me_.at + Vec3{0, 1.55f, 0};
     pivot_ = length(want - pivot_) > 6 ? want : Vec3{want.x, mix(pivot_.y, want.y, ease(ride ? 9 : 14, dt)), want.z};
 
-    me_.headless = first_person_;
+    me_.headless = first_person_, me_.armless = first_person_ && (!me_.seated || me_.aimed > 0.05f || sighted_ > 0);
     if (first_person_) {
-        const Vec3 eye = ride ? me_.at + rotate(me_.seat, {0, 0.8f, -0.05f}) : Vec3{me_.at.x, pivot_.y + kEyeHeight - 1.55f, me_.at.z} + Vec3{ahead.x, 0, ahead.z} * 0.12f;
-        renderer_.begin(eye, ahead, 1.35f);
+        // Knees give way on landing, steps move the head a little, and going sideways tilts it.
+        dip_speed_ += (-dip_ * 130 - dip_speed_ * 15) * dt;
+        dip_ = std::clamp(dip_ + dip_speed_ * dt, -0.4f, 0.1f);
+        roll_ = mix(roll_, ride || orbit_ ? 0 : input.right * -0.012f, ease(6, dt));
+        const float walks = ride ? 0 : std::min(me_.moving, 1.5f) * motion_ / zoomed_, fallen = ride ? 0 : me_.fallen;
+        const Vec3 eye = ride ? me_.at + rotate(me_.seat, {0, 0.8f, -0.05f}) : Vec3{me_.at.x, pivot_.y + mix(kEyeHeight, orbit_ ? 1.2f : 0.45f, fallen) - 1.55f + dip_ * motion_ - std::abs(std::cos(me_.phase)) * 0.03f * walks, me_.at.z} + Vec3{-std::sin(look_yaw_), 0, -std::cos(look_yaw_)} * (0.12f + 0.2f * world::smooth(0.3f, 1.2f, -look_pitch_)) + right * (std::sin(me_.phase) * 0.018f * walks);
+        renderer_.begin(eye, ahead, focal_ * zoomed_, (roll_ + std::sin(me_.phase) * 0.004f * walks) * motion_ + fallen * 0.5f);
         return;
     }
     const Vec3 shoulder = pivot_ + right * (ride ? 0.0f : mix(0.6f, 0.95f, me_.aimed));
@@ -1034,10 +1073,23 @@ void Game::place_camera(const ui::Input& input, float dt) {
     } else {
         eye.y = std::max(eye.y, world::height(eye.x, eye.z) + 0.25f);
     }
-    renderer_.begin(eye, ahead, 1.55f);
+    renderer_.begin(eye, ahead, 1.55f * zoomed_);
 }
 
 // ---- drawing ----
+
+void Game::draw_hands(const ui::Input& input, float dt, float time) {
+    const bool gun = can_aim(), runs = me_.speed > 4.6f && me_.grounded && aiming_ <= 0;
+    hands_.sighted = sighted_, hands_.bob = motion_;
+    hands_.lowered = mix(hands_.lowered, me_.carries ? 0 : !gun ? 1.0f : runs ? 0.45f : 0, ease(9, dt));
+    hands_.wrist = std::clamp(hands_.wrist + (wrist_on_ && !down_ && !me_.seated && !me_.carries && !work_task_ ? dt : -dt) / 0.28f, 0.0f, 1.0f);
+    const auto follow = [&](float& sway, float look) { sway = mix(sway, std::clamp(look / std::max(dt, 0.004f) * 0.009f, -0.035f, 0.035f) * motion_, ease(8, dt)); };
+    follow(hands_.sway_x, -input.look_x);
+    follow(hands_.sway_y, input.look_y);
+    if (!own_eyes() || down_ || (me_.seated && !me_.armless)) return;
+    if (hands_.wrist > 0 && now_ - wrist_drawn_ > 0.2) wrist_drawn_ = now_, ui::draw_wrist(renderer_.screen_picture());
+    me_.draw_hands(renderer_, time, hands_);
+}
 
 void Game::draw_tasks() {
     const float pulse = 0.75f + 0.25f * std::sin(static_cast<float>(now_) * 3);
@@ -1257,6 +1309,7 @@ void Game::report() {
     f.jet = me_.jet, f.motor = ride && !in_rocket() ? std::min(1.0f, std::abs(ride->rover.speed) / 14) : -1;
     if (in_rocket()) f.jet = ride->rocket.burn > 0.1f || ride->rocket.puffing > 0.3f;
     f.steps = static_cast<float>(me_.steps), f.effort = std::min(1.0f, me_.speed / 6) + (oxygen_ < 0.12f ? 1 : 0);
+    f.first = own_eyes() ? hands_.wrist > 0.3f ? 2.0f : 1.0f : 0.0f, f.sighted = sighted_ > 0.5f, f.range = range_, f.power = power_;
     f.connected = me_id_ != 0, f.labels = static_cast<float>(labels_.size());
     ui::show(f, labels_.data());
 }
@@ -1291,7 +1344,15 @@ void Game::frame() {
     }
     if (joined_ && placed_) {
         if (pressed & ui::lamp) lamp_ = !lamp_;
-        if (pressed & ui::camera) first_person_ = !first_person_;
+        if (pressed & ui::camera) {
+            if (in_rocket()) nose_ = !nose_;
+            else first_person_ = !first_person_, tell("view", std::string(",\"first\":") + (first_person_ ? "true" : "false"));
+        }
+        if (!in_rocket()) nose_ = false;
+        if (pressed & ui::wrist) {
+            wrist_on_ = !wrist_on_ && own_eyes() && !me_.seated;
+            if (!own_eyes()) tell("noWrist");
+        }
         if (pressed & ui::wave) waving_ = 2.6f;
         waving_ = std::max(0.0f, waving_ - dt);
         me_.lamp = lamp_, me_.waving = waving_ > 0, me_.pitch = look_pitch_;
@@ -1320,7 +1381,7 @@ void Game::frame() {
     me_.step(dt, time);
     place_camera(input, dt);
     if (joined_ && placed_ && me_id_) shoot(input, dt);
-    me_.aiming = aiming_ > 0;
+    me_.aiming = aiming_ > 0 || sighted_ > 0.5f;
     std::erase_if(bolts_, [&](const Bolt& b) { return now_ > b.until; });
     std::erase_if(sos_, [&](const auto& s) { return now_ > s.second; });
     std::erase_if(aliens_, [&](const auto& a) { return now_ - a.second.seen > 0.6; });
@@ -1346,12 +1407,12 @@ void Game::frame() {
     const bool below = renderer_.underground();
     Vec3 above = renderer_.eye();
     if (below) above.y = world::height(above.x, above.z) + 2;  // so that the surface is there when the lift comes up
-    terrain_->update(above, quality_ == 0 ? 1.0f : quality_ == 1 ? 1.5f : 2.1f);
+    terrain_->update(above, quality_ == 0 ? 1.0f : quality_ == 1 || light_ ? 1.5f : quality_ == 2 ? 2.1f : 2.6f);
     cavern_.step(dt);
     if (below) {
         cavern_.draw(renderer_, time);
     } else {
-        scenery_.draw(renderer_, renderer_.eye(), quality_);
+        scenery_.draw(renderer_, renderer_.eye(), light_ ? std::min(quality_, 1) : quality_);
         space::draw(renderer_, time);
         Cavern::draw_heads(renderer_);
     }
@@ -1375,7 +1436,7 @@ void Game::frame() {
     for (auto& [id, r] : rovers_)
         if (!below && length(r.rover.at - renderer_.eye()) < 2500) {
             if (!station::is_rocket(id)) r.rover.draw(renderer_);
-            else if (id != my_rover_ || !first_person_) r.rocket.draw(renderer_, time);
+            else if (id != my_rover_ || !nose_) r.rocket.draw(renderer_, time);
         }
     for (auto& [id, other] : others_) {
         if (other.moments.empty()) continue;
@@ -1388,13 +1449,23 @@ void Game::frame() {
         if (d < (telescope_ ? 3500 : 900) && !inside) other.person.draw(renderer_, time + static_cast<float>(id), false);
     }
     if (joined_ && placed_ && !in_rocket()) me_.draw(renderer_, time, true);
+    draw_hands(input, dt, time);
     draw_tasks();
     for (const auto& [id, until] : sos_)
         if (const auto it = others_.find(id); !below && it != others_.end() && !it->second.moments.empty())
             renderer_.add(Beam{it->second.person.at, 2 + length(it->second.person.at - me_.at) * 0.01f, 140, {1, 0.12f, 0.08f}, 0.6f + 0.4f * std::sin(static_cast<float>(now_) * 6)});
     if (!below)
         for (const auto& p : pings_) renderer_.add(Beam{p.at, 1.2f, 60, {1, 1, 1}, 0.8f});
-    renderer_.end(*terrain_, dt, now_, std::min(faint_, 1.0f));
+    Glass glass;
+    glass.faint = std::min(faint_, 1.0f);
+    if (own_eyes()) {
+        // Breath settles on the glass when air runs short or one has run, and hits leave cracks.
+        const float breath = 0.5f + 0.5f * std::sin(static_cast<float>(std::fmod(now_ * 1.9, 6.2832)));
+        glass.visor = 1;
+        glass.fog = std::clamp((me_.speed > 4.6f ? 0.1f : 0.03f) + 0.6f * world::smooth(0.3f, 0, oxygen_) + 0.05f * breath, 0.0f, 0.8f);
+        glass.cracks = down_ ? 1 : std::clamp((0.85f - health_) / 0.8f, 0.0f, 1.0f);
+    }
+    renderer_.end(*terrain_, dt, now_, glass);
     if (joined_) report();
     send_state();
     adapt(real);
@@ -1417,6 +1488,7 @@ EMSCRIPTEN_KEEPALIVE void moon_quality(int level) { game->set_quality(level); }
 // One byte for each cell of the tunnels, row by row from the north-west: 1 where someone in touch has been.
 EMSCRIPTEN_KEEPALIVE const std::uint8_t* moon_chart() { return game->chart(); }
 EMSCRIPTEN_KEEPALIVE int moon_chart_shape(int what) { return what == 0 ? Cavern::kAcross : what == 1 ? Cavern::kDown : what == 2 ? Cavern::kCell : static_cast<int>(what == 3 ? cave::kWest : cave::kNorth); }
+EMSCRIPTEN_KEEPALIVE void moon_view(int first, float angle, float motion) { game->set_view(first, angle, motion); }
 EMSCRIPTEN_KEEPALIVE int moon_width() { return game->width(); }
 EMSCRIPTEN_KEEPALIVE const char* moon_landmark(int i) { return i >= 0 && i < world::kLandmarkCount ? world::kLandmarks[i].name : ""; }
 }

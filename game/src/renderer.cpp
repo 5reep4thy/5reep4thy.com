@@ -19,9 +19,10 @@ struct Quality {
     Vec3 shadow_ends;       // the same again for those not used
     bool glow;
 };
-constexpr Quality kQualities[] = {{0.7f, 1, 0, 1024, 1, {45, 45, 45}, false}, {0.9f, 1.5f, 2, 1024, 2, {18, 90, 90}, true}, {1, 2, 4, 2048, 3, {14, 60, 240}, true}};
+constexpr float kNear = 0.12f, kFar = 16000;
+constexpr Quality kQualities[] = {{0.7f, 1, 0, 1024, 1, {45, 45, 45}, false}, {0.9f, 1.5f, 2, 1024, 2, {18, 90, 90}, true}, {1, 2, 4, 2048, 3, {14, 60, 240}, true}, {1, 2, 4, 3072, 3, {12, 50, 240}, true}};
 
-std::string with_light(const char* fragment) { return std::string(shaders::kLight) + fragment; }
+std::string with_light(const char* fragment, bool real = false) { return std::string(real ? "#define REAL\n" : "") + shaders::kLight + fragment; }
 
 // A tile of moon dust that repeats: slope in red and green, height in blue, tone in alpha.
 std::vector<std::uint8_t> dust_tile(int n) {
@@ -101,9 +102,9 @@ Renderer::Renderer(bool light) : light_(light), shadow_size_(0), track_size_(lig
     sun_ = {std::cos(world::kSunElevation) * std::cos(world::kSunAzimuth), std::sin(world::kSunElevation), std::cos(world::kSunElevation) * std::sin(world::kSunAzimuth)};
     earth_ = normalize({-0.42f, 0.42f, -0.8f});
 
-    ground_ = Program(shaders::kTerrainVertex, with_light(shaders::kTerrainFragment).c_str());
+    ground_[0] = Program(shaders::kTerrainVertex, with_light(shaders::kTerrainFragment).c_str());
     ground_shadow_ = Program(shaders::kTerrainVertex, shaders::kNothing);
-    thing_ = Program(shaders::kThingVertex, with_light(shaders::kThingFragment).c_str());
+    thing_[0] = Program(shaders::kThingVertex, with_light(shaders::kThingFragment).c_str());
     thing_shadow_ = Program(shaders::kThingVertex, shaders::kNothing);
     sky_ = Program(shaders::kSkyVertex, shaders::kSkyFragment);
     star_ = Program(shaders::kStarVertex, shaders::kStarFragment);
@@ -112,7 +113,9 @@ Renderer::Renderer(bool light) : light_(light), shadow_size_(0), track_size_(lig
     stamp_ = Program(shaders::kStampVertex, shaders::kStampFragment);
     down_ = Program(shaders::kSkyVertex, shaders::kDownFragment);
     up_pass_ = Program(shaders::kSkyVertex, shaders::kUpFragment);
-    final_ = Program(shaders::kSkyVertex, shaders::kFinalFragment);
+    final_[0] = Program(shaders::kSkyVertex, shaders::kFinalFragment);
+    screen_pass_ = Program(shaders::kScreenVertex, shaders::kScreenFragment);
+    screen_picture_ = make_texture(GL_RGBA8, 4, 4, GL_RGBA, GL_UNSIGNED_BYTE, nullptr, GL_LINEAR, GL_LINEAR, GL_CLAMP_TO_EDGE);
     glGenVertexArrays(1, &empty_);
 
     for (int id = 0; id < model::count; ++id) {
@@ -187,10 +190,25 @@ Renderer::Renderer(bool light) : light_(light), shadow_size_(0), track_size_(lig
 }
 
 void Renderer::set_quality(int level) {
-    level = std::clamp(level, 0, 2);
+    level = std::clamp(level, 0, 3);
     if (level == quality_) return;
     quality_ = level;
     const Quality& q = kQualities[level];
+    if (real() && !plain_) {
+        ground_[1] = Program(shaders::kTerrainVertex, with_light(shaders::kTerrainFragment, true).c_str());
+        thing_[1] = Program(shaders::kThingVertex, with_light(shaders::kThingFragment, true).c_str());
+        final_[1] = Program(shaders::kSkyVertex, (std::string("#define REAL\n") + shaders::kFinalFragment).c_str());
+        corner_ = Program(shaders::kSkyVertex, shaders::kCornerFragment);
+        smooth_ = Program(shaders::kSkyVertex, shaders::kSmoothFragment);
+        exposure_ = Program(shaders::kSkyVertex, shaders::kExposureFragment);
+        // Reads how deep the shadow map is, where the usual way only compares.
+        glGenSamplers(1, &plain_);
+        for (const GLenum what : {GL_TEXTURE_MIN_FILTER, GL_TEXTURE_MAG_FILTER}) glSamplerParameteri(plain_, what, GL_NEAREST);
+        for (const GLenum what : {GL_TEXTURE_WRAP_S, GL_TEXTURE_WRAP_T}) glSamplerParameteri(plain_, what, GL_CLAMP_TO_EDGE);
+        glSamplerParameteri(plain_, GL_TEXTURE_COMPARE_MODE, GL_NONE);
+        glBindSampler(4, plain_);
+    }
+    exposed_ = false;
     cascades_used_ = q.cascades, shadow_ends_ = q.shadow_ends;
     scale_ = 1, width_ = 0;  // so that resize() starts afresh
     shadow_size_ = light_ ? std::min(q.shadow_size, 1024) : q.shadow_size;
@@ -209,7 +227,7 @@ void Renderer::set_quality(int level) {
 void Renderer::resize() {
     double css_width = 0, css_height = 0;
     emscripten_get_element_css_size("#game", &css_width, &css_height);
-    dpr_ = static_cast<float>(std::min(emscripten_get_device_pixel_ratio(), static_cast<double>(kQualities[quality_].most))) * kQualities[quality_].sharpness * scale_;
+    dpr_ = static_cast<float>(std::min(emscripten_get_device_pixel_ratio(), static_cast<double>(light_ ? std::min(kQualities[quality_].most, 1.5f) : kQualities[quality_].most))) * kQualities[quality_].sharpness * scale_;
     const int width = std::max(16, static_cast<int>(css_width * dpr_)), height = std::max(16, static_cast<int>(css_height * dpr_));
     if (width == width_ && height == height_) return;
     width_ = width, height_ = height;
@@ -242,6 +260,22 @@ void Renderer::resize() {
     }
     scene_ = make_texture(internal, width, height, GL_RGBA, type, nullptr, GL_LINEAR, GL_LINEAR, GL_CLAMP_TO_EDGE);
     scene_frame_ = framebuffer(scene_);
+    glDeleteFramebuffers(1, &depth_frame_);
+    glDeleteTextures(1, &depth_);
+    glDeleteFramebuffers(2, corners_frame_.data());
+    glDeleteTextures(2, corners_.data());
+    depth_ = depth_frame_ = 0, corners_ = corners_frame_ = {};
+    if (real()) {
+        depth_ = make_texture(GL_DEPTH_COMPONENT24, width, height, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr, GL_NEAREST, GL_NEAREST, GL_CLAMP_TO_EDGE);
+        glGenFramebuffers(1, &depth_frame_);
+        glBindFramebuffer(GL_FRAMEBUFFER, depth_frame_);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, depth_, 0);
+        for (std::size_t i = 0; i < 2; ++i) {
+            corners_[i] = make_texture(GL_R8, std::max(1, width / 2), std::max(1, height / 2), GL_RED, GL_UNSIGNED_BYTE, nullptr, GL_LINEAR, GL_LINEAR, GL_CLAMP_TO_EDGE);
+            corners_frame_[i] = framebuffer(corners_[i]);
+        }
+        if (!exposure_texture_) exposure_texture_ = make_texture(internal, 1, 1, GL_RGBA, type, nullptr, GL_NEAREST, GL_NEAREST, GL_CLAMP_TO_EDGE), exposure_frame_ = framebuffer(exposure_texture_);
+    }
     int w = width, h = height;
     for (auto& level : bloom_) {
         glDeleteFramebuffers(1, &level.frame);
@@ -255,14 +289,17 @@ void Renderer::resize() {
 
 bool Renderer::underground() const { return eye_.y < cave::kTop; }
 
-void Renderer::begin(Vec3 eye, Vec3 ahead, float zoom) {
+void Renderer::begin(Vec3 eye, Vec3 ahead, float zoom, float roll) {
     resize();
     eye_ = eye, ahead_ = normalize(ahead), zoom_ = zoom;
-    right_ = normalize(cross(ahead_, {0, 1, 0}));
+    const Vec3 level = normalize(cross(ahead_, {0, 1, 0})), upright = cross(level, ahead_);
+    right_ = level * std::cos(roll) + upright * std::sin(roll);
     up_ = cross(right_, ahead_);
     bend_ = world::smooth(80, 700, eye.y) * std::max(eye.y, 0.0f) / (6500.0f * 6500.0f);
-    view_ = perspective(zoom_, static_cast<float>(width_) / static_cast<float>(height_), 0.12f, 16000) * look(ahead_, {0, 1, 0});
-    for (auto& mesh : meshes_) mesh.wanted.clear();
+    view_ = perspective(zoom_, static_cast<float>(width_) / static_cast<float>(height_), kNear, kFar) * look(ahead_, up_);
+    held_view_ = perspective(1.3f, static_cast<float>(width_) / static_cast<float>(height_), 0.02f, 20) * look(ahead_, up_);
+    screen_on_ = false;
+    for (auto& mesh : meshes_) mesh.wanted.clear(), mesh.shadows.clear(), mesh.held.clear();
     lamps_.clear();
     beams_.clear();
 }
@@ -270,6 +307,23 @@ void Renderer::begin(Vec3 eye, Vec3 ahead, float zoom) {
 void Renderer::add(model::Id id, const Mat4& p, Vec3 tint, float glow) {
     const auto& m = p.m;
     meshes_[id].wanted.push_back({{m[0], m[4], m[8], m[12] - eye_.x, m[1], m[5], m[9], m[13] - eye_.y, m[2], m[6], m[10], m[14] - eye_.z}, {tint.x, tint.y, tint.z, glow}});
+}
+
+void Renderer::add_shadow(model::Id id, const Mat4& place) {
+    add(id, place);
+    meshes_[id].shadows.push_back(meshes_[id].wanted.back());
+    meshes_[id].wanted.pop_back();
+}
+
+void Renderer::add_held(model::Id id, const Mat4& place, Vec3 tint, float glow) {
+    const Mat4 out = Mat4{{right_.x, right_.y, right_.z, 0, up_.x, up_.y, up_.z, 0, -ahead_.x, -ahead_.y, -ahead_.z, 0, 0, 0, 0, 1}} * place;
+    const auto& m = out.m;
+    meshes_[id].held.push_back({{m[0], m[4], m[8], m[12], m[1], m[5], m[9], m[13], m[2], m[6], m[10], m[14]}, {tint.x, tint.y, tint.z, glow}});
+}
+
+void Renderer::add_screen(const Mat4& place, float width, float height) {
+    screen_ = Mat4{{right_.x, right_.y, right_.z, 0, up_.x, up_.y, up_.z, 0, -ahead_.x, -ahead_.y, -ahead_.z, 0, 0, 0, 0, 1}} * place * scale(Vec3{width, height, 1});
+    screen_on_ = true;
 }
 
 void Renderer::add(const Puff& puff) {
@@ -292,6 +346,34 @@ bool Renderer::on_screen(Vec3 world, float& x, float& y) const {
     return w > 0;
 }
 
+void Renderer::draw_batch(Mesh& mesh, const std::vector<Instance>& which) {
+    glBindVertexArray(mesh.array);
+    glBindBuffer(GL_ARRAY_BUFFER, mesh.instances);
+    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(which.size() * sizeof(Instance)), which.data(), GL_DYNAMIC_DRAW);
+    glDrawElementsInstanced(GL_TRIANGLES, mesh.count, GL_UNSIGNED_INT, nullptr, static_cast<GLsizei>(which.size()));
+}
+
+// In front of everything, in a thin slice of depth of its own.
+void Renderer::draw_held() {
+    const Program& program = thing_[real()];
+    program.set("view", held_view_), program.set("bend", 0.0f), program.set("held", 1.1f);
+    glDepthRangef(0, 0.01f);
+    for (auto& mesh : meshes_)
+        if (!mesh.held.empty()) draw_batch(mesh, mesh.held);
+    if (screen_on_) {
+        screen_pass_.use();
+        screen_pass_.set("view", held_view_), screen_pass_.set("source", 0), screen_pass_.set("bright", underground() ? 0.5f : 0.75f);
+        screen_pass_.set("at", point(screen_, {0, 0, 0})), screen_pass_.set("across", vector(screen_, {1, 0, 0})), screen_pass_.set("up", vector(screen_, {0, 1, 0}));
+        bind(0, GL_TEXTURE_2D, screen_picture_);
+        glBindVertexArray(empty_);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        bind(0, GL_TEXTURE_2D, detail_);
+        program.use();
+    }
+    glDepthRangef(0, 1);
+    program.set("held", 0.0f);
+}
+
 void Renderer::draw_things(const Frustum& frustum, bool nearest, float smallest) {
     for (auto& mesh : meshes_) {
         visible_.clear();
@@ -300,11 +382,8 @@ void Renderer::draw_things(const Frustum& frustum, bool nearest, float smallest)
             const float radius = mesh.radius * size;
             if (radius > smallest && frustum.sees({i.rows[3], i.rows[7] - (nearest ? bend_ * (i.rows[3] * i.rows[3] + i.rows[11] * i.rows[11]) : 0), i.rows[11]}, radius, nearest)) visible_.push_back(i);
         }
-        if (visible_.empty()) continue;
-        glBindVertexArray(mesh.array);
-        glBindBuffer(GL_ARRAY_BUFFER, mesh.instances);
-        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(visible_.size() * sizeof(Instance)), visible_.data(), GL_DYNAMIC_DRAW);
-        glDrawElementsInstanced(GL_TRIANGLES, mesh.count, GL_UNSIGNED_INT, nullptr, static_cast<GLsizei>(visible_.size()));
+        if (!nearest) visible_.insert(visible_.end(), mesh.shadows.begin(), mesh.shadows.end());
+        if (!visible_.empty()) draw_batch(mesh, visible_);
     }
 }
 
@@ -323,7 +402,7 @@ void Renderer::draw_shadows(const Terrain& terrain) {
         center = center - side * std::remainder(dot(fixed, side), texel) - top * std::remainder(dot(fixed, top), texel);
         const float deep = std::max(half * 2.5f, 120.0f);
         cascades_[c] = orthographic(half, -deep, deep) * from_sun * move(-center);
-        texels_[c] = texel;
+        texels_[c] = texel, deep_[c] = 2 * deep;
         glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, shadow_map_, 0, c);
         glClear(GL_DEPTH_BUFFER_BIT);
         const Frustum frustum(cascades_[c]);
@@ -350,6 +429,7 @@ void Renderer::set_light(const Program& p) const {
     p.set("shadows", 1);
     p.set("farShadow", 2);
     p.set("tracks", 3);
+    if (real()) p.set("shadowDepth", 4), p.set("cascadeDeep", Vec3{deep_[0], deep_[1], deep_[2]});
     const int n = std::min(static_cast<int>(lamps_.size()), 6);
     p.set("lamps", n);
     if (!n) return;
@@ -439,7 +519,7 @@ void Renderer::draw_puffs(float dt) {
     glDrawArrays(GL_POINTS, 0, static_cast<GLsizei>(data.size() / 8));
 }
 
-void Renderer::end(const Terrain& terrain, float dt, double time, float faint) {
+void Renderer::end(const Terrain& terrain, float dt, double time, const Glass& glass) {
     std::sort(lamps_.begin(), lamps_.end(), [&](const Lamp& a, const Lamp& b) { return length(a.at - eye_) < length(b.at - eye_); });
     glEnable(GL_DEPTH_TEST);
     glDepthMask(GL_TRUE);
@@ -458,16 +538,19 @@ void Renderer::end(const Terrain& terrain, float dt, double time, float faint) {
     bind(1, GL_TEXTURE_2D_ARRAY, shadow_map_);
     bind(2, GL_TEXTURE_2D, terrain.far_shadow());
     bind(3, GL_TEXTURE_2D, tracks_);
+    bind(4, GL_TEXTURE_2D_ARRAY, real() ? shadow_map_ : 0);
     const Frustum frustum(view_);
-    thing_.use();
-    thing_.set("view", view_), thing_.set("bend", bend_);
-    set_light(thing_);
+    const Program &thing = thing_[real()], &ground = ground_[real()];
+    thing.use();
+    set_light(thing);
+    draw_held();
+    thing.set("view", view_), thing.set("bend", bend_);
     draw_things(frustum, true, 0);
-    ground_.use();
-    ground_.set("view", view_), ground_.set("bend", bend_);
-    set_light(ground_);
-    ground_.set("trackArea", track_x_, track_z_, kTrackCells * kTrackCell, 1.0f / static_cast<float>(track_size_));
-    if (!below) terrain.draw(ground_, frustum, eye_, true, bend_);
+    ground.use();
+    ground.set("view", view_), ground.set("bend", bend_);
+    set_light(ground);
+    ground.set("trackArea", track_x_, track_z_, kTrackCells * kTrackCell, 1.0f / static_cast<float>(track_size_));
+    if (!below) terrain.draw(ground, frustum, eye_, true, bend_);
 
     glBindVertexArray(empty_);
     glDepthMask(GL_FALSE);
@@ -494,10 +577,30 @@ void Renderer::end(const Terrain& terrain, float dt, double time, float faint) {
     draw_puffs(dt);
     glDisable(GL_BLEND);
     glDepthMask(GL_TRUE);
-    finish(time, faint);
+    finish(dt, time, glass);
 }
 
-void Renderer::finish(double time, float faint) {
+void Renderer::draw_corners() {
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, sharp_frame_);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, depth_frame_);
+    glBlitFramebuffer(0, 0, width_, height_, 0, 0, width_, height_, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+    glDisable(GL_DEPTH_TEST);
+    glBindVertexArray(empty_);
+    const int w = std::max(1, width_ / 2), h = std::max(1, height_ / 2);
+    glViewport(0, 0, w, h);
+    bind(1, GL_TEXTURE_2D, depth_);
+    for (const Program* p : {&corner_, &smooth_}) {
+        glBindFramebuffer(GL_FRAMEBUFFER, corners_frame_[p == &smooth_]);
+        p->use();
+        p->set("depth", 1), p->set("range", kNear, kFar), p->set("texel", 1.0f / static_cast<float>(w), 1.0f / static_cast<float>(h));
+        if (p == &corner_) p->set("slope", static_cast<float>(width_) / static_cast<float>(height_) / zoom_, 1 / zoom_);
+        else p->set("source", 0), bind(0, GL_TEXTURE_2D, corners_[0]);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+    }
+}
+
+void Renderer::finish(float dt, double time, const Glass& glass) {
+    if (real()) draw_corners();
     glBindFramebuffer(GL_READ_FRAMEBUFFER, sharp_frame_);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, scene_frame_);
     glBlitFramebuffer(0, 0, width_, height_, 0, 0, width_, height_, GL_COLOR_BUFFER_BIT, GL_NEAREST);
@@ -532,11 +635,36 @@ void Renderer::finish(double time, float faint) {
         }
         glDisable(GL_BLEND);
     }
+    if (real()) {
+        glBindFramebuffer(GL_FRAMEBUFFER, exposure_frame_);
+        glViewport(0, 0, 1, 1);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        exposure_.use();
+        exposure_.set("source", 0), exposure_.set("rate", exposed_ ? ease(1.6f, dt) : 1.0f);
+        exposed_ = true;
+        bind(0, GL_TEXTURE_2D, scene_);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glDisable(GL_BLEND);
+    }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, width_, height_);
-    final_.use();
-    final_.set("scene", 0), final_.set("bloom", 1), final_.set("glow", glow ? 0.085f : 0.0f);
-    final_.set("faint", faint), final_.set("time", static_cast<float>(std::fmod(time, 10.0)));
+    const Program& final = final_[real()];
+    final.use();
+    final.set("scene", 0), final.set("bloom", 1), final.set("glow", !glow ? 0.0f : real() ? 0.05f : 0.085f);
+    final.set("faint", glass.faint), final.set("time", static_cast<float>(std::fmod(time, 10.0)));
+    final.set("size", static_cast<float>(width_), static_cast<float>(height_)), final.set("day", underground() ? 0.0f : 1.0f);
+    final.set("visor", glass.visor), final.set("fog", glass.fog), final.set("cracks", glass.cracks);
+    if (real()) {
+        const Vec3 at = point(view_, sun_);
+        const float w = dot(sun_, ahead_);
+        final.set("sunAt", Vec3{at.x / std::max(w, 0.01f) * 0.5f + 0.5f, at.y / std::max(w, 0.01f) * 0.5f + 0.5f, w > 0.1f && !underground() ? 1.0f : 0.0f});
+        final.set("corners", 2), final.set("depth", 3), final.set("exposure", 4);
+        bind(2, GL_TEXTURE_2D, corners_[1]);
+        bind(3, GL_TEXTURE_2D, depth_);
+        bind(4, GL_TEXTURE_2D_ARRAY, 0);
+        bind(4, GL_TEXTURE_2D, exposure_texture_);
+    }
     bind(0, GL_TEXTURE_2D, scene_);
     bind(1, GL_TEXTURE_2D, bloom_[0].texture);
     glDrawArrays(GL_TRIANGLES, 0, 3);

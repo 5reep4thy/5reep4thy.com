@@ -36,9 +36,12 @@ void Person::draw(Renderer& r, float time, bool own) const {
     const float lean = -0.1f * a - 0.12f * flying - 0.42f * bent;
     const Mat4 root = move(at + Vec3{0, seated ? 0 : mix(0.9f + bob, orbit ? 0.6f : 0.28f, fallen), 0}) * (seated ? turn(seat) : turn_y(yaw) * turn_x(fallen * 1.45f + (orbit ? flying * (pitch * 0.5f - 0.25f) : 0)));
     const Mat4 chest = root * turn_x(lean) * turn_y(0.12f * a * s);
-    r.add(model::torso, chest, tint);
+    // One's own chest, seen from above, is further back than where the head is drawn from.
+    r.add(model::torso, headless && !seated ? chest * move({0, -0.05f, 0.1f + 0.1f * std::min(a, 1.0f)}) : chest, tint);
     const Mat4 head = chest * move({0, 0.64f, 0}) * turn_x(std::clamp(pitch, -0.7f, 0.7f) * 0.7f - lean * 0.7f);
-    if (!headless) r.add(model::helmet, head, tint);
+    if (headless) r.add_shadow(model::helmet, head);
+    else r.add(model::helmet, head, tint);
+    const auto arm_part = [&](model::Id id, const Mat4& place, float glow = 1) { armless ? r.add_shadow(id, place) : r.add(id, place, tint, glow); };
     for (const int k : {0, 1}) {
         const float side = k ? 1.0f : -1.0f, swing = k ? s : -s, lift = std::max(0.0f, k ? std::cos(phase) : -std::cos(phase));
         float hip = 0.55f * a * swing, knee = 0.12f + a * (0.15f + 0.75f * lift);
@@ -61,13 +64,14 @@ void Person::draw(Renderer& r, float time, bool own) const {
         if (carries) shoulder = 1.15f, elbow = 0.55f, out = -0.05f;
         if (k) shoulder = mix(shoulder, kPi / 2 + pitch - lean, aimed), elbow = mix(elbow, 0, aimed), out = mix(out, 0, aimed);
         const Mat4 arm = chest * move({side * 0.285f, 0.5f, 0}) * turn_z(side * out) * turn_x(shoulder);
-        r.add(model::upper_arm, arm, tint);
+        arm_part(model::upper_arm, arm);
         const Mat4 lower = arm * move({0, -0.29f, 0}) * turn_x(elbow);
-        r.add(model::lower_arm, lower, tint);
-        if (k && aimed > 0.05f) r.add(model::gun, lower * move({0, -0.27f, -0.05f}), tint, 1.5f);
+        arm_part(model::lower_arm, lower);
+        if (k && aimed > 0.05f) arm_part(model::gun, lower * move({0, -0.27f, -0.05f}), 1.5f);
     }
-    if (carries == 1) r.add(model::cell, chest * move({0, 0.12f, -0.52f}), {0.4f, 0.9f, 1}, 2);
-    if (carries == 2) r.add(model::crate, chest * move({0, 0.2f, -0.85f}), {0.4f, 0.9f, 1}, 1.5f);
+    if (carries && armless) r.add_shadow(carries == 1 ? model::cell : model::crate, chest * move({0, 0.15f, -0.6f}));
+    else if (carries == 1) r.add(model::cell, chest * move({0, 0.12f, -0.52f}), {0.4f, 0.9f, 1}, 2);
+    else if (carries == 2) r.add(model::crate, chest * move({0, 0.2f, -0.85f}), {0.4f, 0.9f, 1}, 1.5f);
     if (lamp && !seated) {
         const Vec3 ahead = normalize(vector(turn_y(yaw) * turn_x(pitch - 0.12f), {0, 0, -1}));
         r.add(Lamp{point(head, {0, 0.24f, -0.3f}), ahead, 0.86f, own ? 6.0f : 4.5f});
@@ -84,6 +88,47 @@ void Person::draw(Renderer& r, float time, bool own) const {
                 r.add(Puff{{at.x, ground + 0.05f, at.z}, {out * std::cos(angle), 0.5f + chance(), out * std::sin(angle)}, 0.07f, 0.1f, 1.6f, kDust, 0.3f});
             }
         }
+}
+
+void Person::draw_hands(Renderer& r, float time, const Hands& h) const {
+    const Vec3 tint = kColours[colour % 8];
+    // Closer together on a phone held upright.
+    const float narrow = std::clamp(static_cast<float>(r.width()) / static_cast<float>(r.height()) / 1.5f, 0.45f, 1.0f);
+    const float aim = h.sighted * h.sighted * (3 - 2 * h.sighted), calm = 1 - 0.9f * aim;
+    const float walking = std::min(moving, 1.4f) * h.bob * calm, drift = h.bob * calm;
+    const Mat4 all = move({std::sin(phase) * 0.011f * walking + h.sway_x * calm + std::sin(time * 0.9f) * 0.0018f * drift,
+                           -std::abs(std::cos(phase)) * 0.013f * walking + h.sway_y * calm + std::sin(time * 1.5f) * 0.0025f * drift - flying * 0.012f, 0}) *
+                     turn_z(-h.sway_x * 0.9f * calm) * turn_y(-h.sway_x * 1.4f * calm) * turn_x(h.sway_y * 1.2f * calm);
+    const auto fist = [&](const Mat4& hand, bool left) { r.add_held(model::sleeve, left ? hand * scale(Vec3{-1, 1, 1}) : hand, tint); };
+    const float busy = std::sin(time * 9) * 0.014f;
+
+    if (carries) {  // both hands on it
+        const Mat4 load = all * move({0, -0.3f - 0.1f * h.lowered, -0.62f});
+        if (carries == 1) r.add_held(model::cell, load * move({0, -0.12f, 0}) * scale(0.8f), {0.4f, 0.9f, 1}, 2);
+        else r.add_held(model::crate, load * scale(0.4f), {0.4f, 0.9f, 1}, 1.5f);
+        for (const float side : {-1.0f, 1.0f}) fist(load * move({side * 0.19f, 0.03f, 0.08f}) * turn_y(side * 0.3f) * turn_x(0.5f), side < 0);
+        return;
+    }
+    if (bent > 0.02f)
+        for (const float side : {-1.0f, 1.0f})
+            fist(all * move({side * 0.15f * narrow, -0.17f - 0.35f * (1 - bent) + busy * side, -0.47f + busy * 0.6f}) * turn_y(side * 0.35f) * turn_x(0.55f) * turn_z(side * 0.5f + busy * 6), side < 0);
+    if (raised > 0.02f) fist(all * move({0.27f * narrow + 0.05f * std::sin(time * 8), -0.5f + 0.52f * raised, -0.55f}) * turn_z(-0.22f * std::sin(time * 8)) * turn_x(1.35f) * turn_z(kPi), false);
+    if (h.wrist > 0.02f) {
+        const float up = h.wrist * h.wrist * (3 - 2 * h.wrist);
+        const Mat4 arm = all * move({-0.06f * narrow, -0.04f - 0.45f * (1 - up), -0.32f}) * turn_x(-0.22f - 0.8f * (1 - up)) * turn_z(0.05f);
+        fist(arm * move({0.27f, -0.01f, -0.085f}) * turn_y(-kPi / 2), true);
+        r.add_held(model::wrist_computer, arm, tint);
+        r.add_screen(arm * move({0, 0, 0.0008f}), 0.086f, 0.0538f);
+    }
+    const float away = std::max({h.lowered, bent, raised, h.wrist});
+    if (away > 0.97f) return;
+    const Vec3 hip{0.175f * narrow, -0.205f, -0.4f}, sighted{0, -0.1f, -0.44f};
+    const Mat4 gun = all * move(mix(hip, sighted, aim) + Vec3{0.02f * away, -0.34f * away, h.kick * mix(0.05f, 0.022f, aim)}) * turn_y(mix(0.07f, 0, aim) + 0.5f * away) *
+                     turn_x(mix(0.03f, 0, aim) + h.kick * mix(0.1f, 0.012f, aim) - 0.75f * away) * turn_z(-0.06f * (1 - aim));
+    r.add_held(model::laser, gun, tint, 1.2f + 5 * h.kick);
+    fist(gun * turn_x(0.28f) * move({0.002f, -0.008f, 0.012f}) * turn_y(0.22f) * turn_x(0.25f), false);
+    // The other hand is under the barrel, palm up.
+    fist(gun * move({-0.004f, -0.012f, -0.155f}) * turn_y(-0.55f) * turn_x(0.5f) * turn_z(1.25f), true);
 }
 
 // ---- rover ----

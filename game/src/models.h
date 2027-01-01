@@ -63,6 +63,7 @@ enum Id {
     ring, sample, mast, sensor, pod,                        // tasks
     hab, airlock, solar, greenhouse, tower, tank, pad, garage, observatory, lamp_post,  // the base
     flag,
+    laser, sleeve, wrist_computer,                           // the player's own, seen from close by
     gun, bolt, stalker, stalker_leg, stalker_shin, mite, nest,  // fighting; a bolt is 1 long and 1 across
     generator, drill, terminal, pylon, cell, reactor, breaker, crate,  // more tasks
     rocket, station, station_ring, station_inside, station_lights,

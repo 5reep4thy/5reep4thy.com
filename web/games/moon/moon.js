@@ -1,6 +1,7 @@
 // The page around the game: the lobby, the text on top of the picture, keyboard, mouse and
 // touch. The game itself is C++, in game/src/.
 import { drawChart, drawCompass, drawMap, drawMini, setRelief } from "/games/moon/chart.js";
+import { drawWrist } from "/games/moon/wrist.js";
 import * as radio from "/games/moon/radio.js";
 import * as station from "/games/moon/station.js";
 import { showRecords } from "/games/moon/records.js";
@@ -344,6 +345,13 @@ const receive = {
     if (id !== me) say(id, "points something out.");
     play([[1175, 0], [1175, 0.12]], 0.05);
   },
+  view({ first }) {
+    $("#view").value = first ? "1" : "0";
+    localStorage.setItem("moon-view", $("#view").value);
+    showView();
+    notice(first ? phone ? "First person. Wrist, under the three dots, shows your computer." : "First person. Hold the right mouse button to aim, and press B for your wrist computer." : "Third person", true);
+  },
+  noWrist() { notice(`The wrist computer is for first person. ${phone ? "View" : "V"} changes to it.`, true); },
   rescued() { notice("You ran out of oxygen. The crew brought you back.", false, 7); },
   goodbye({ text }) { stopWith(text); },
 };
@@ -369,7 +377,7 @@ const prompts = {
 };
 const kinds = { 1: "task", 2: "landmark", 3: "person", 4: "rover", 5: "ping", 6: "base", 7: "item", 8: "alien", 9: "sos", 10: "pylon", 11: "station", 12: "helper", 13: "breaker", 14: "site", 15: "lever", 16: "thing", 17: "cave" };
 const labels = new Map();
-let lastPrompt = "", view = null, shape = null;
+let lastPrompt = "", view = null, shape = null, chart = null, suit = {};
 
 const far = (metres) => metres >= 1000 ? `${(metres / 1000).toFixed(1)} km` : `${Math.round(metres)} m`;
 function describe(kind, id) {
@@ -425,7 +433,7 @@ function showFlight(mode, { up, speed, port, closing, angle, side }) {
 }
 
 function show(frame, data) {
-  const [oxygen, fuel, speed, heading, x, z, mode, prompt, value, progress, jet, motor, step, effort, , , health, down, target, up, port, closing, angle, side] = frame;
+  const [oxygen, fuel, speed, heading, x, z, mode, prompt, value, progress, jet, motor, step, effort, , , health, down, target, up, port, closing, angle, side, first, sighted, range, power] = frame;
   const places = [], seen = new Set(), width = innerWidth, height = innerHeight;
   for (let i = 0; i < data.length; i += 8) {
     const kind = kinds[data[i]], id = data[i + 1], distance = data[i + 4], visible = data[i + 5];
@@ -460,6 +468,12 @@ function show(frame, data) {
   $("#health").classList.toggle("low", health < 0.35);
   $("#hud").classList.toggle("down", down > 0);
   $("#cross").classList.toggle("target", target > 0);
+  $("#hud").classList.toggle("sighted", sighted > 0);
+  $("#hud").classList.toggle("wrist", first > 1);
+  $("#hud").classList.toggle("bare", first > 0 && $("#panels").value === "1");
+  const aimed = sighted ? `${range < 0 ? "\u2013" : range < 100 ? `${range.toFixed(1)} m` : far(range)}  ${power.toFixed(1)}\u00d7` : "";
+  if (aimed !== show.aimed) { $("#range").hidden = !aimed; $("#range").textContent = show.aimed = aimed; }
+  suit = { oxygen, fuel, health, speed, mode };
   showClock();
   showButtons(mode, down, health);
   showFlight(mode, { up, speed, port, closing, angle, side });
@@ -489,7 +503,8 @@ function show(frame, data) {
   view = { x, z, heading, places, me: suits[crew.get(me)?.colour] ?? "#ffffff" };
   if (mode === 6) {
     const [across, down, cell, west, north] = shape ??= [0, 1, 2, 3, 4].map((what) => game._moon_chart_shape(what));
-    const at = game._moon_chart(), chart = { cells: game.HEAPU8.subarray(at, at + across * down), across, down, cell, west, north };
+    const at = game._moon_chart();
+    chart = { cells: game.HEAPU8.subarray(at, at + across * down), across, down, cell, west, north };
     drawChart($("#mini"), view, chart, 45);
     if ($("#map").open) drawChart($("#map canvas"), view, chart);
   } else {
@@ -524,8 +539,8 @@ function showButtons(mode, down, health) {
   $("#touch .sos").hidden = !(down > 0 || health < 0.35);
 }
 const looks = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -0.6], ArrowDown: [0, 0.6] };
-const presses = { KeyE: 1, KeyF: 2, KeyV: 4, KeyG: 8, KeyQ: 16, KeyX: 32 };
-let firing = false;
+const presses = { KeyE: 1, KeyF: 2, KeyV: 4, KeyG: 8, KeyQ: 16, KeyX: 32, KeyB: 64 };
+let firing = false, aiming = false;
 const typing = () => !$("#chat form").hidden;
 const busy = () => typing() || !!document.querySelector("dialog[open]");
 const captured = () => document.pointerLockElement === $("#game");
@@ -539,7 +554,7 @@ function capture(again = true) {
   if (again) retry = setTimeout(() => { if (playing && !busy() && !captured()) capture(false); }, 1400);
   Promise.resolve($("#game").requestPointerLock?.()).catch(() => {});
 }
-function letGo() { firing = false; radio.press(false); held.clear(); touchHeld.clear(); stopStick(); }
+function letGo() { firing = aiming = false; radio.press(false); held.clear(); touchHeld.clear(); stopStick(); }
 
 function openChat() {
   $("#chat form").hidden = false;
@@ -611,8 +626,9 @@ document.addEventListener("pointerlockchange", () => {
   settling = 1;
   if (!captured() && playing && !busy()) open($("#menu"));
 });
-document.addEventListener("mousedown", (event) => { if (event.button === 0 && captured()) firing = true; });
-document.addEventListener("mouseup", (event) => { if (event.button === 0) firing = false; });
+document.addEventListener("mousedown", (event) => { if (!captured()) return; if (event.button === 0) firing = true; if (event.button === 2) aiming = true; });
+document.addEventListener("mouseup", (event) => { if (event.button === 0) firing = false; if (event.button === 2) aiming = false; });
+$("#game").addEventListener("contextmenu", (event) => event.preventDefault());
 $("#game").addEventListener("click", () => { if (playing && !busy() && !captured()) capture(); });
 let settling = 0;  // the first move after the mouse is captured can be a jump from where it was
 document.addEventListener("mousemove", (event) => {
@@ -736,7 +752,7 @@ function read(to) {
   let bits = 0;
   for (const bit of touchHeld.values()) bits |= bit;
   if (stick.run && flightMode === 0) bits |= 1;
-  bits |= key("ShiftLeft", "ShiftRight") | key("Space") * 2 | key("KeyE") * 4 | (firing || held.has("KeyR") ? 16 : 0);
+  bits |= key("ShiftLeft", "ShiftRight") | key("Space") * 2 | key("KeyE") * 4 | (firing || held.has("KeyR") ? 16 : 0) | (aiming || held.has("KeyZ") ? 32 : 0);
   if (bits & 2) bits |= 8;  // the jump key brakes a rover
   to[0] = active ? key("KeyD") - key("KeyA") + stick.x : 0;
   to[1] = active ? key("KeyW") - key("KeyS") - stick.y : 0;
@@ -827,7 +843,14 @@ const setting = (id, use) => {
   control.addEventListener("input", () => { localStorage.setItem("moon-" + id, control.value); use(Number(control.value)); });
   use(Number(control.value));
 };
-if (phone) $("#quality").value = "1";
+if (phone) { $("#quality").value = "1"; $("#quality option[value='2']").remove(); }
+// People who ask for less movement get a still head, unless they choose otherwise.
+if (matchMedia("(prefers-reduced-motion: reduce)").matches) $("#motion").value = "0";
+function showView() {
+  $("#first-person").hidden = $("#view").value !== "1";
+  game?._moon_view(Number($("#view").value), Number($("#angle").value), Number($("#motion").value));
+}
+setting("panels", () => {});
 setting("sensitivity", (value) => { sensitivity = value; });
 setting("volume", setVolume);
 
@@ -835,6 +858,7 @@ setting("volume", setVolume);
 
 const page = {
   phone, read, show,
+  wrist: () => drawWrist({ ...suit, view, chart, signal, tasks: tasks.size, shift, time: new Date() }),
   fail: stopWith,
   loading: (part) => { $("#loading").value = part; },
   voice: radio.receive,
@@ -852,7 +876,8 @@ try {
   const { default: start } = await import(crossOriginIsolated ? "/games/moon/build/moon.js" : "/games/moon/build/moon-1.js");
   game = await start({ page, canvas: $("#game") });
   landmarks = Array.from({ length: 12 }, (_, i) => game.UTF8ToString(game._moon_landmark(i)).replace(/^the /, ""));
-  setting("quality", (value) => game._moon_quality(value));
+  setting("quality", (value) => { $("#quality-hint").hidden = value !== 3; game._moon_quality(value); });
+  for (const id of ["view", "angle", "motion"]) setting(id, showView);
 } catch (error) {
   console.error(error);
   if (!ended) stopWith("The game could not be loaded. Reload the page to try again, in a current browser.");

@@ -149,12 +149,20 @@ Four tasks are always open, three on the ground and one at the station. Finishin
   - *Together:* the short way to what lies at the end has a door that is open only while someone stands on a plate on either side, so two people let each other through. Someone alone has to take a way half as long again, with no posts. A crystal gives 2 points to everyone down there in touch with whoever took it, and the end gives 10 to each who reaches it.
   - Oxygen refills at the lifts and at posts that are on. There are no aliens. Once the tunnels have been empty for a minute and a half, everything in them is as before. Their shape and what is in them are in `game/shared/cave.h`.
 
+- **First person:** V, or View in the menu (Esc), switches between seeing yourself from behind and looking out of your own helmet. The choice is kept in that browser. In first person:
+  - *Hands:* you see your own gloves and laser, and your body and shadow when you look down. Rovers are seen from your seat.
+  - *Aiming:* hold the right mouse button, or Z, to look through the sight. The wheel zooms from 1.5 to 8 times, and the distance to what you point at is shown. Walking is slower meanwhile.
+  - *Helmet:* the glass mists up when oxygen runs low or you run, and cracks as you are hurt.
+  - *Wrist computer:* B raises your arm, with a map, the gauges, the tasks and the nearest places on it.
+  - *Settings:* the menu sets the field of view and how much the head moves, which starts at none for people whose device asks for less motion. "Only the helmet" hides the panels, so that the wrist computer is what you go by.
+  - On a phone, aiming has its own button, and the wrist computer is under More.
+
 - The game is C++ compiled to WebAssembly. Each player's own computer draws everything with WebGL2, and works out terrain and movement on its own processor cores. The server sends no graphics after the first download of about 400 kB.
 - The server handles messages, tasks, rovers, scores and the base's level over a WebSocket at `/api/moon/play`. It checks what players report, such as how far they moved. It also moves the aliens and decides what a laser hits, who is hurt and when a rocket docks. Scores, the base's level and what has been built are kept in `accounts.db`.
 - Players see each other's callsign, chosen when joining, and never the email. Chat messages are not stored or logged.
 - Speech goes through the server, so players never learn each other's IP address. It is passed on only to those it is for, and never stored or logged. It is not encrypted from the server itself. Each speaker takes 32 kbit/s, once from them and once to every listener, so 10 people who all hear one speaker take 320 kbit/s of the laptop's upload. Browsers allow the microphone only over HTTPS and on this computer. By IP address, people can listen but not talk.
 - Over plain HTTP by IP address, browsers allow a page only one core, so a second build is used there. It looks the same but can run slower.
-- The game lowers its resolution by itself when a computer cannot keep up. Players can also choose Fast, Balanced or Best in its menu (Esc). Fast draws about an eighth of the pixels of Best on a sharp screen, with simpler shadows, no glow and less scenery.
+- The game lowers its resolution by itself when a computer cannot keep up. Players can also choose Fast, Balanced, Best or Realistic in its menu (Esc); phones have no Best. Fast draws about an eighth of the pixels of Best on a sharp screen, with simpler shadows, no glow and less scenery. Realistic adds soft shadows, dust and cloth seen close up, darker corners, lens flare, and eyes that get used to light and dark. On an Apple M2 it took about a quarter longer to draw than Best.
 
 `game/build.sh` compiles it into `web/games/moon/build/`, which Git ignores. `run.sh` and `deploy/push.sh` do that for you, on this computer, so the laptop needs no Emscripten. `game/shared/` is compiled into both the game and the server, so always deploy the two together, as `push.sh` does. Deploying ends the games in progress.
 
@@ -348,5 +356,5 @@ The first two start a separate server on a temporary database, the second also a
 - `web/account/` sign-in and account page
 - `web/admin/` the root admin's page
 - `web/files/` the shared folder, `web/s/` the page a share link opens, `web/invite/` the page an invite opens
-- `web/games/` the games page, and the game's page with its on-screen text, map, sound, radio and records
+- `web/games/` the games page, and the game's page with its on-screen text, map, wrist computer, sound, radio and records
 - `deploy/` files for the laptop

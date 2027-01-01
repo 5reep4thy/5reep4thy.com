@@ -31,7 +31,7 @@ part("the array needs everyone in a circle", "c", async (a, b) => {
   stops.push(idle(a), idle(b));
   await until("a circle for each", () => ground(a)?.needed === 2);
   await until("the task", done(a, 3), 12000);
-  assert.ok(a.built.some((t) => t.kind === 3));
+  await until("what was built", () => a.built.some((t) => t.kind === 3));
   stops.forEach((stop) => stop());
 });
 part("a pod comes home on a rover", "d", async (a, b) => {
@@ -120,7 +120,7 @@ part("power cells are carried, and whoever carries cannot shoot", "h", async (a,
   };
   for (const i of items) await fetch(i % 2 ? b : a, i);
   await until("the task", done(a, 8));
-  assert.ok(a.built.some((t) => t.kind === 8));
+  await until("what was built", () => a.built.some((t) => t.kind === 8));
   stops.forEach((stop) => stop());
 });
 

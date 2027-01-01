@@ -14,8 +14,8 @@ struct Input {
     float zoom = 0;
     float playing = 0;               // 0 while a menu or the chat has the keyboard
 };
-enum Held { sprint = 1, jump = 2, use_held = 4, brake = 8, shoot = 16 };
-enum Pressed { use = 1, lamp = 2, camera = 4, wave = 8, point_out = 16, sos = 32 };
+enum Held { sprint = 1, jump = 2, use_held = 4, brake = 8, shoot = 16, sight = 32 };
+enum Pressed { use = 1, lamp = 2, camera = 4, wave = 8, point_out = 16, sos = 32, wrist = 64 };
 
 // What the player can do right now with the use key.
 enum class Prompt { none, collect, repair, load, bring_rover, drive, ride, leave, wait_for_others, hold_still,
@@ -26,6 +26,7 @@ struct Frame {
     float oxygen, fuel, speed, heading, x, z, mode, prompt, prompt_value, progress;
     float jet, motor, steps, effort, connected, labels;
     float health, down, target, up, port, closing, angle, side;  // port: how far, or -1; angle in radians
+    float first, sighted, range, power;  // 1 in first person, 2 looking at the wrist; how far what one aims at is, or -1; times enlarged
 };
 enum class Kind { task = 1, landmark, person, rover, ping, base, item, alien, sos, pylon, station, helper, breaker, site, lever, thing, cave };
 struct Label {
@@ -40,5 +41,7 @@ void ready(const std::uint8_t* relief, int size);
 void message(const char* json);
 void voice(int id, bool only_some, const char* speech, int size);
 bool on_phone();
+// Draws the screen of the computer on the player's wrist into a texture.
+void draw_wrist(unsigned texture);
 
 }  // namespace ui

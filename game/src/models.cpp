@@ -906,6 +906,48 @@ Shape build(Id id) {
             break;
 
         case flag: flag_shape(s); break;
+        case laser: {  // forward is -z, the grip at the origin, and one aims along y = 0.1
+            s.with(kDark).put(move(spot(0, 0, 0.012f)) * turn_x(0.28f)).box(spot(0.016f, 0.05f, 0.021f), 0.008f);
+            s.with(kWhite).put(move(spot(0, 0.052f, -0.07f))).box(spot(0.026f, 0.026f, 0.145f), 0.009f);
+            s.with(kDark).put(move(spot(0, 0.05f, 0.1f))).box(spot(0.017f, 0.018f, 0.04f), 0.007f);
+            s.put(move(spot(0, 0.022f, -0.16f))).box(spot(0.019f, 0.012f, 0.06f), 0.006f);
+            s.with(kStripe).put(move(spot(0, 0.052f, -0.03f))).box(spot(0.0272f, 0.009f, 0.07f), 0.003f);
+            for (int i = 0; i < 5; ++i) s.with(kFoil).put(move(spot(0, 0.053f, -0.225f - 0.021f * static_cast<float>(i))) * turn_x(kPi / 2)).ring(0.0205f, 0.0048f, 22, 8);
+            s.with(kSteel).put(move(spot(0, 0.053f, -0.2f)) * turn_x(-kPi / 2)).tube(0.0165f, 0.0135f, 0.16f, 20);
+            s.put(move(spot(0, 0.053f, -0.358f)) * turn_x(-kPi / 2)).tube(0.0185f, 0.0165f, 0.022f, 20);
+            s.with(kGlow).put(move(spot(0, 0.053f, -0.3805f)) * turn_x(-kPi / 2)).tube(0.0115f, 0.0115f, 0.001f, 16);
+            for (const float x : {-0.0268f, 0.0268f}) s.put(move(spot(x, 0.062f, -0.15f))).box(spot(0.0012f, 0.0028f, 0.045f), 0.0008f);
+            // The sight: a ring to look through.
+            s.with(kDark).put(move(spot(0, 0.08f, -0.06f))).box(spot(0.009f, 0.005f, 0.05f), 0.003f);
+            s.put(move(spot(0, 0.1f, -0.06f)) * turn_x(kPi / 2)).ring(0.0185f, 0.0026f, 32, 8);
+            s.with(kSteel).put(move(spot(0, 0.0805f, -0.06f))).box(spot(0.005f, 0.0035f, 0.008f), 0.001f);
+            break;
+        }
+        case sleeve:  // a fist at the origin, closed around something upright, and the arm behind it along +z
+            s.with(kGrey).put(move(spot(0, 0, 0.034f))).ball(spot(0.037f, 0.043f, 0.044f), 22, 0.75f);
+            for (int i = 0; i < 4; ++i) {
+                const float y = 0.029f - 0.019f * static_cast<float>(i);
+                s.put({}).with(kGrey).beam(spot(0.029f, y, 0.024f), spot(0.03f, y, -0.008f), 0.0102f, 12);
+                s.beam(spot(0.03f, y, -0.008f), spot(0.004f, y, -0.028f), 0.0098f, 12);
+                for (const Vec3 joint : {spot(0.03f, y, -0.008f), spot(0.029f, y, 0.022f)}) s.put(move(joint)).ball(spot(0.0112f, 0.0104f, 0.0112f), 12);
+                s.with(kDark).put(move(spot(0.004f, y, -0.028f))).ball(spot(0.0105f, 0.0098f, 0.0098f), 12);
+            }
+            s.put({}).with(kGrey).beam(spot(-0.027f, 0.018f, 0.03f), spot(-0.026f, 0.036f, -0.004f), 0.012f, 12);
+            s.with(kDark).put(move(spot(-0.024f, 0.037f, -0.008f))).ball(spot(0.012f, 0.0115f, 0.014f), 12);
+            s.with(kSteel).put(move(spot(0, 0, 0.078f)) * turn_x(kPi / 2)).tube(0.041f, 0.041f, 0.016f, 28);
+            s.put(move(spot(0, 0, 0.098f)) * turn_x(kPi / 2)).ring(0.043f, 0.0055f, 28, 8);
+            s.with(kSuit);
+            for (int i = 0; i < 6; ++i) s.put(move(spot(0, 0, 0.125f + 0.047f * static_cast<float>(i)))).ball(spot(0.05f + 0.003f * static_cast<float>(i), 0.05f + 0.003f * static_cast<float>(i), 0.037f), 26, 0.8f);
+            s.put(move(spot(0, 0, 0.11f)) * turn_x(kPi / 2)).tube(0.047f, 0.064f, 0.5f, 26);
+            s.with(kStripe).put(move(spot(0, 0, 0.29f)) * turn_x(kPi / 2)).tube(0.0655f, 0.067f, 0.04f, 26, false);
+            break;
+        case wrist_computer:  // its screen faces +z
+            s.with(kDark).put(move(spot(0, 0, -0.012f))).box(spot(0.094f, 0.061f, 0.012f), 0.008f);
+            s.with(kWhite).put(move(spot(0, 0.063f, -0.01f))).box(spot(0.09f, 0.006f, 0.013f), 0.004f);
+            s.put(move(spot(0, -0.063f, -0.01f))).box(spot(0.09f, 0.006f, 0.013f), 0.004f);
+            s.with(kStripe).put(move(spot(0.099f, 0, -0.01f))).box(spot(0.006f, 0.04f, 0.011f), 0.003f);
+            for (const float y : {-0.022f, 0.0f, 0.022f}) s.with(kSteel).put(move(spot(0.1f, y, 0.001f)) * turn_x(kPi / 2)).tube(0.0045f, 0.004f, 0.005f, 14);
+            break;
         case gun:  // held at the origin, pointing down along -y like the arm
             s.with(kDark).put(move(spot(0, -0.16f, 0))).box(spot(0.045f, 0.2f, 0.07f), 0.02f);
             s.with(kSteel).put(move(spot(0, -0.62f, -0.01f))).tube(0.026f, 0.034f, 0.32f, 12);
