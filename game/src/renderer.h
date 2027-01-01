@@ -41,6 +41,13 @@ class Renderer {
 public:
     explicit Renderer(bool light);  // light: for phones
 
+    // Towards the sun, which is under the horizon at night.
+    void set_sun(Vec3 sun) { sun_ = sun; }
+    float sunny() const;    // how much of it shines where the camera is
+    float night() const { return 1 - sunny(); }
+    Vec3 earth() const;     // towards it
+    float ambient() const;  // what light there is besides
+
     void begin(Vec3 eye, Vec3 ahead, float zoom, float roll = 0);
     void add(model::Id id, const Mat4& place, Vec3 tint = {1, 1, 1}, float glow = 1);
     // Something the player does not see, but whose shadow they do, such as their own head.
@@ -94,7 +101,7 @@ private:
     bool hdr_ = false;
     int width_ = 0, height_ = 0, quality_ = -1, cascades_used_ = 3;
     Vec3 shadow_ends_;
-    float bend_ = 0;
+    float bend_ = 0, far_mix_ = 0;
     float scale_ = 1, dpr_ = 1;
     Vec3 eye_, ahead_, right_, up_, sun_, earth_;
     float zoom_ = 1;

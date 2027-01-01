@@ -46,6 +46,21 @@ struct MoonBuilt {
     int kind = 0;  // of the task that left it
     std::int64_t x = 0, z = 0;  // centimetres
 };
+// Something a player built there, in the same units. `user_id` is 0 if their account is gone.
+struct MoonPart {
+    std::int64_t id = 0;
+    int kind = 0;
+    std::int64_t x = 0, z = 0;
+    int facing = 0;
+    std::int64_t user_id = 0;
+};
+struct MoonRace {
+    std::int64_t user_id = 0;
+    std::string name;
+    int colour = 0;
+    std::int64_t ms = 0;
+};
+
 // Someone who plays the Moon game. Other players see the name, never the email.
 struct MoonPlayer {
     std::string name;
@@ -129,6 +144,15 @@ public:
     // What the players have put up on the Moon, oldest first. Only the last ones are kept.
     std::vector<MoonBuilt> moon_built();
     void add_moon_built(const MoonBuilt& built);
+    // What players build themselves, and the stock they pay from: every point anyone gets goes there too.
+    std::vector<MoonPart> moon_parts();
+    std::int64_t add_moon_part(const MoonPart& part);  // its id
+    void remove_moon_part(std::int64_t id);
+    std::int64_t moon_stock();
+    void add_moon_stock(std::int64_t much);
+    // Their best time. True if this is better than before.
+    bool add_moon_race(std::int64_t user_id, std::int64_t ms);
+    std::vector<MoonRace> moon_races(int most, std::int64_t user_id);  // the fastest, and this player's own
 
 private:
     void exec(const char* sql);

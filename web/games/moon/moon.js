@@ -1,11 +1,12 @@
 // The page around the game: the lobby, the text on top of the picture, keyboard, mouse and
 // touch. The game itself is C++, in game/src/.
-import { drawChart, drawCompass, drawMap, drawMini, setRelief } from "/games/moon/chart.js";
+import { drawChart, drawCompass, drawMap, drawMini, mapArea, setRelief } from "/games/moon/chart.js";
 import { drawWrist } from "/games/moon/wrist.js";
 import * as radio from "/games/moon/radio.js";
 import * as station from "/games/moon/station.js";
 import { showRecords } from "/games/moon/records.js";
-import { play, setVolume, startSound, updateSound, zap } from "/games/moon/sound.js";
+import { blast, play, setVolume, startSound, updateSound, zap } from "/games/moon/sound.js";
+import * as training from "/games/moon/training.js";
 
 const $ = (selector) => document.querySelector(selector);
 const element = (tag, properties = {}, ...children) => {
@@ -33,9 +34,12 @@ const taskLook = {
   14: { name: "Guide the crane", color: "#99e666", how: "Two sites. One moves the crane blind at A, the other says where to from B." },
   15: { name: "Find the probes", color: "#bf99ff", how: "One reads the bearings at the post and guides the others to what is buried." },
 };
+const tools = [null, { name: "Scanner", icon: "Scan" }, { name: "Grappling hook", icon: "Hook" }, { name: "Repair kit", icon: "Kit" }];
+const parts = [null, { name: "Room", cost: 60, how: "Shelter, with air and a tool rack" }, { name: "Light", cost: 10, how: "For the long nights" },
+  { name: "Turret", cost: 40, how: "Shoots aliens that come close" }, { name: "Antenna", cost: 30, how: "Keeps the radio going through a solar flare" }];
 // Touch controls are for phones and tablets, not for laptops whose screen can be touched as well.
 const phone = matchMedia("(pointer: coarse)").matches && !(Element.prototype.requestPointerLock && matchMedia("(any-pointer: fine)").matches && !/Android|Mobile/.test(navigator.userAgent));
-let game, crew = new Map(), tasks = new Map(), landmarks = [], me = 0, playing = false, ended = false;
+let game, crew = new Map(), tasks = new Map(), landmarks = [], me = 0, playing = false, ended = false, fresh = true;
 
 // ---- lobby ----
 
@@ -75,6 +79,7 @@ async function loadProfile() {
   const form = $("#join");
   form.elements.name.value ||= player.name;
   form.elements.colour.value = player.colour;
+  fresh = !player.score;
   if (player.score) form.querySelector(".hint").textContent = `Score ${player.score}. You have found ${player.found} of ${player.landmarks} landmarks.`;
 }
 
@@ -97,6 +102,7 @@ $("#join").addEventListener("submit", async (event) => {
     if (!captured()) capture();
     game._moon_play();
     radio.begin();
+    if (fresh && !training.done()) training.begin();
   } catch (error) {
     document.exitPointerLock?.();
     if (document.fullscreenElement) document.exitFullscreen();
@@ -162,6 +168,54 @@ function showSignal() {
   $("#signal b").textContent = signal.base ? "Base in reach" : others.length ? "No base" : "No signal";
   $("#signal span").textContent = signal.base || !others.length ? "" : `In touch with ${others.length > 3 ? `${others.length} people` : others.join(", ")}`;
 }
+// ---- the sky, races and matches ----
+
+const clockText = (seconds) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds) % 60).padStart(2, "0")}`;
+const long = { day: 2400, light: 0.66 };  // as in game/shared/world.h
+let sky = { time: 0.12, at: 0, event: 0, stage: 0, until: 0 }, race = { stage: 0 }, match = { stage: 0 }, stock = 0, shots = 0, wrote = 0;
+function put(id, title, text = "") {
+  const node = $(id);
+  node.hidden = !title;
+  for (const [tag, words] of [["strong", title], ["p", text]]) { const line = node.querySelector(tag); if (line && line.textContent !== words) line.textContent = words; }
+}
+const left = (until) => Math.max(0, Math.ceil((until - performance.now()) / 1000));
+// Several times a second, for what counts down.
+function showPanels() {
+  const time = (sky.time + (performance.now() - sky.at) / 1000 / long.day) % 1, light = time < long.light;
+  const wait = Math.ceil(((light ? long.light : 1) - time) * long.day / 60), text = light ? `Day, sunset in ${wait} min` : `Night, sunrise in ${wait} min`;
+  if ($("#hour").textContent !== text) $("#hour").textContent = text;
+  const coming = sky.stage === 1, seconds = left(sky.until), outside = flightMode <= 2, away = !!view && mapArea(view).x > 0;
+  if (showPanels.light && !light && outside) notice(`The sun is down. ${phone ? "Lamp, under the three dots," : "F"} switches your lamp on.`, true, 7);
+  showPanels.light = light;
+  if (!outside || !sky.stage || (away && sky.event !== 2)) put("#event", "");
+  else if (sky.event === 1) put("#event", coming ? `Meteor shower in ${seconds} s` : `Meteor shower: ${seconds} s left`, "Get to the base or into a built room. A red ring shows where one comes down.");
+  else if (sky.event === 2) put("#event", coming ? `Solar flare in ${seconds} s` : `Solar flare: ${seconds} s left`, coming ? "The radio will go quiet. Stay close to each other, the base or an antenna." : "Suits reach only 30 m. The base and antennas reach further.");
+  else put("#event", "Moonquake", "Something has opened up nearby.");
+
+  if (!race.stage) put("#race", "");
+  else {
+    const now = performance.now(), mine = race.racers.find(({ id }) => id === me);
+    put("#race", race.stage === 1 ? `Race starts in ${left(race.from)}` : mine?.ms ? `Finished in ${raceTime(mine.ms)}` : `Race ${raceTime(now - race.from)}`);
+    const words = race.racers.map(({ id, gates, ms }) => `${nameOf(id)} ${ms ? raceTime(ms) : race.stage === 1 ? "" : `${Math.max(0, gates - 1)}/${race.all}`}`.trim());
+    if (String(words) !== race.shown) {
+      race.shown = String(words);
+      $("#race ol").replaceChildren(...words.map((text, i) => {
+        const line = element("li", {}, text);
+        line.style.setProperty("--suit", suits[crew.get(race.racers[i].id)?.colour]);
+        return line;
+      }));
+    }
+  }
+  if (!match.stage || flightMode !== 5) put("#match", "");
+  else {
+    const team = match.teams.findIndex((people) => people >>> (me - 1) & 1);
+    put("#match", match.stage === 1 ? `Match starts in ${left(match.until)}` : `West ${match.goals[0]} : ${match.goals[1]} East \u00b7 ${clockText(left(match.until))}`,
+      team < 0 ? "Float into the ball court to join." : `You play for the ${["west", "east"][team]}. Score in the ${["east", "west"][team]} hoop.`);
+  }
+}
+const raceTime = (ms) => `${Math.floor(ms / 60000)}:${((ms % 60000) / 1000).toFixed(1).padStart(4, "0")}`;
+setInterval(() => { if (playing) showPanels(); }, 200);
+
 const nameOf = (id) => id === me ? "You" : crew.get(id)?.name ?? "Someone";
 
 const receive = {
@@ -172,14 +226,54 @@ const receive = {
   },
   welcome({ id }) {
     if (!me) {
-      notice("Welcome to the Moon");
-      notice(phone ? "Follow the columns of light to the tasks" : "Follow the columns of light to the tasks. Rovers are parked behind the landing pad.", true, 9);
-      if (!phone) notice("Hold C to talk to the crew. Tab shows who is here.", true, 9);
+      if (!training.running()) notice("Welcome to the Moon");
+      if (!training.running()) notice(phone ? "Follow the columns of light to the tasks" : "Follow the columns of light to the tasks. Rovers are parked behind the landing pad.", true, 9);
+      if (!phone && !training.running()) notice("Hold C to talk to the crew. Tab shows who is here.", true, 9);
     }
     if (!me && phone && innerHeight > innerWidth) notice("Turn your phone sideways to play", false, 9);
     me = id;
     showCode();
     showBearings();
+  },
+  sky({ time, event, stage, left, far: away }) {
+    const fresh = event !== sky.event || stage !== sky.stage, felt = event === 2 || away < 4000;  // not on the far side
+    sky = { time, at: performance.now(), event, stage, until: performance.now() + left * 1000 };
+    if (fresh && stage && felt && flightMode <= 2) {
+      if (event === 3) { blast(0.8, 3); notice(`Moonquake! The ground opened ${far(away)} from here.`, false, 8); } else alarm();
+    }
+    showPanels();
+  },
+  strike({ far: away }) { blast(0.9 * Math.exp(-away / 70), 1.1); },
+  note({ text }) { notice(text, true); },
+  noTool() { notice("You have no tool. Take one from the rack outside the base.", true); },
+  parts({ stock: now, count, own }) { stock = now; $("#built").textContent = `${count} of 60 places are used, ${own} by you.`; if ($("#build").open) showParts(); },
+  planned() { put("#building", ""); },
+  whyNot({ text }) { receive.whyNot.text = text; },
+  scan({ id, count }) { notice(count ? `${id === me ? "The scanner" : nameOf(id)} found ${count} ${count === 1 ? "thing" : "things"} nearby` : "The scanner found nothing nearby", true); },
+  toolUsed({ id, tool, far: away }) {
+    const loud = Math.max(0, 1 - away / 60) * 0.08;
+    if (loud) play({ 1: [[520, 0], [780, 0.12], [1170, 0.24]], 2: [[300, 0], [160, 0.05]], 3: [[440, 0], [554, 0.08], [659, 0.16]] }[tool] ?? [], loud);
+    if (tool === 3 && id !== me && away < 7) notice(`${nameOf(id)} patched you up`, true);
+  },
+  race({ stage, time, all, racers }) {
+    const was = race.stage;
+    race = { stage, all, racers, from: performance.now() + (stage === 1 ? 1 : -1) * time * 1000 };
+    if (stage === 1 && !was) notice("A race starts soon. Bring a rover to the grid south-east of the base to join.", true, 8), play([[523, 0], [523, 0.2]]);
+    if (stage === 2 && was !== 2) notice(racers.some(({ id }) => id === me) ? "Go! Follow the green gate." : "The race is on"), play([[1047, 0]], 0.12);
+    showPanels();
+  },
+  match({ stage, left, goals, teams }) {
+    if (stage === 2 && match.stage !== 2 && flightMode === 5) notice("The match is on!"), play([[1047, 0]], 0.1);
+    match = { stage, goals, teams, until: performance.now() + left * 1000 };
+    showPanels();
+  },
+  farSide() {},
+  farUsed({ id, kind }) {
+    const mine = id === me;
+    if (kind === 1) notice(mine ? "The reactor is running. There is air further out now." : `${nameOf(id)} started the reactor`, true), play([[110, 0], [165, 0.2], [220, 0.4]]);
+    if (kind === 2) notice(mine ? "The dish points home" : `${nameOf(id)} turned a dish`, true), play([[330, 0], [495, 0.1]]);
+    if (kind === 4 && mine) notice("Last entry: \u201cThe dishes are off and so are we. Whoever reads this: start the reactor, turn all three towards home, and say hello from us.\u201d", true, 13);
+    if (kind === 5 && mine) notice("You listen to the sky. Nothing from Earth gets round here. It is the quietest place there is.", true, 9), play([[90, 0], [1870, 0.8], [1865, 1.7]], 0.03);
   },
   crew({ list }) {
     const before = crew;
@@ -204,13 +298,14 @@ const receive = {
     tasks = new Map(list.map((task) => [task.id, task]));
     const lines = $("#tasks ul");
     // Changed in place, as this comes several times a second while people work.
-    for (const line of [...lines.children]) if (!tasks.has(Number(line.dataset.id))) line.remove();
+    for (const line of [...lines.children]) if (tasks.get(Number(line.dataset.id))?.kind !== Number(line.dataset.kind)) line.remove();
     for (const task of list) {
       const look = taskLook[task.kind];
       let line = lines.querySelector(`[data-id="${task.id}"]`);
       if (!line) {
         line = element("li", {}, element("strong", {}, look.name), element("p"), element("progress", { max: 1, ariaLabel: "Progress" }));
         line.dataset.id = task.id;
+        line.dataset.kind = task.kind;
         line.style.setProperty("--mark", look.color);
         lines.append(line);
       }
@@ -297,6 +392,21 @@ const receive = {
     } else if (kind === 17) {
       notice({ 13: "Together!", 14: "The load is in place", 15: "A probe is found" }[tasks.get(which)?.kind] ?? "Done", true);
       play([[523, 0], [784, 0.1]]);
+    } else if (kind === 18) {
+      if (id === me) notice(`You picked up a ${which === 1 ? "meteorite" : "geode"}`, true), play([[988, 0], [1319, 0.09]]);
+    } else if (kind === 19) {
+      notice("The far side is in touch with home", false, 8);
+      play([[392, 0], [523, 0.15], [784, 0.3], [1047, 0.45]]);
+    } else if (kind === 20) {
+      notice(id === me ? "You won the race!" : `${nameOf(id)} won the race`, false, 7);
+      play([[523, 0], [659, 0.1], [784, 0.2], [1047, 0.3]]);
+    } else if (kind === 21) {
+      const text = which ? `The ${which === 1 ? "west" : "east"} team won the match` : "The match ended in a draw";
+      if (flightMode === 5) notice(text, false, 7), play([[523, 0], [659, 0.1], [784, 0.2]]);
+      else say(0, `${text}.`);
+    } else if (kind === 22) {
+      if (id === me) notice(`${parts[which].name} built`, true), play([[262, 0], [392, 0.1], [523, 0.2]]);
+      else say(0, `${nameOf(id)} built ${which === 4 ? "an" : "a"} ${parts[which].name.toLowerCase()}.`);
     }
   },
   achievement({ id, name }) {
@@ -335,7 +445,7 @@ const receive = {
   },
   shift({ left, done, goal }) { shift = { end: performance.now() + left * 1000, done, goal }; },
   code({ task, list }) { showCode(list, tasks.get(task)?.kind === 12 ? "Tell the other site to press" : "Press in this order"); },
-  fired() { zap(0.1); },
+  fired() { shots++; zap(0.1); },
   shot() { zap(0.04); },
   bump({ speed }) {
     notice(`Hit at ${speed.toFixed(1)} m/s. Dock at less than 2 m/s.`, true);
@@ -361,7 +471,7 @@ const receive = {
 const levers = ["North", "East", "South", "West"];
 const prompts = {
   1: () => "Hold to collect", 2: (n) => n > 1 ? `Hold to repair. ${n} people are on it` : "Hold to repair", 3: () => "Hold to load the pod",
-  4: () => "Bring a rover close to load this", 5: () => "Drive the rover", 6: () => "Ride along", 7: () => "Get out",
+  4: () => "Bring a rover close to load this", 5: () => "Drive the rover", 6: () => "Ride along", 7: (value) => value & 2 ? `Get out. ${phone ? "Race" : "H"} starts a race` : "Get out",
   8: (n) => `${n} more ${n === 1 ? "circle needs" : "circles need"} someone`, 9: () => "Hold still",
   10: () => "Hold to run the generator", 11: () => "Hold to run the drill", 12: (n) => `Hold to press ${pylons[n - 1][0].toLowerCase()}`,
   13: (relay) => relay ? "Tell the other site its order" : "Read this order out to the others", 14: (space) => space ? "Hold to grab the crate" : "Hold to pick up the power cell",
@@ -374,8 +484,12 @@ const prompts = {
   28: (value) => station.things[value >> 4].does(value & 15), 29: () => `Stop looking. ${phone ? "The stick zooms" : "The wheel zooms, or W and S"}`, 30: () => "Throw the ball where you look",
   31: (what) => ({ 1: "Take the lift up", 9: "Take the lift down into the tunnels", 2: "Switch the post on", 3: "Take the crystal", 4: "Touch the heart",
     5: "The door is open while you stand here. Let someone through" })[what] ?? "",
+  32: (tool) => `Take the ${tools[tool].name.toLowerCase()}`, 33: (what) => `Pick up the ${what === 1 ? "meteorite" : "geode"}`,
+  34: (bad) => bad ? receive.whyNot.text || "It can't stand here" : "Build it here",
+  35: (what) => what & 16 ? "This dish has no power. Start the reactor first" : what & 8 && (what & 7) === 2 ? "This dish points home"
+    : { 1: "Start the reactor", 2: "Turn the dish towards home", 3: "Fly home in the old lander", 4: "Read the last log", 5: "Listen to the sky" }[what & 7],
 };
-const kinds = { 1: "task", 2: "landmark", 3: "person", 4: "rover", 5: "ping", 6: "base", 7: "item", 8: "alien", 9: "sos", 10: "pylon", 11: "station", 12: "helper", 13: "breaker", 14: "site", 15: "lever", 16: "thing", 17: "cave" };
+const kinds = { 1: "task", 2: "landmark", 3: "person", 4: "rover", 5: "ping", 6: "base", 7: "item", 8: "alien", 9: "sos", 10: "pylon", 11: "station", 12: "helper", 13: "breaker", 14: "site", 15: "lever", 16: "thing", 17: "cave", 18: "scan", 19: "gate", 20: "find", 21: "far", 22: "rack" };
 const labels = new Map();
 let lastPrompt = "", view = null, shape = null, chart = null, suit = {};
 
@@ -388,6 +502,11 @@ function describe(kind, id) {
   }
   if (kind === "thing") return [station.things[id >> 5].name, station.things[id >> 5].color];
   if (kind === "cave") return { 1: ["Tunnel lift", "#ffb866"], 2: ["Post", "#8fd0ff"], 3: ["Crystal", "#5cf0c8"], 4: ["The heart", "#ff6f9c"] }[id >> 5];
+  if (kind === "scan") return { 1: ["Find", "#8fd0ff"], 2: ["Alien", "#ff4b3e"], 3: ["Unknown signal", "#ffffff"], 4: ["Task item", "#8cc4ff"], 5: ["Probe", "#bf99ff"], 6: ["Crystal", "#5cf0c8"] }[id >> 6];
+  if (kind === "gate") return [id ? id === 11 ? "Finish" : id === 1 ? "Start" : `Gate ${id - 1}` : "Race course", id ? "#5cf08c" : "#ffab4a"];
+  if (kind === "find") return { 1: ["Meteorite", "#ff9a4d"], 2: ["Geode", "#d9a3ff"], 3: ["Moonquake crack", "#ff8a4d"] }[id >> 8];
+  if (kind === "far") return { 0: ["Far side", "#9fe8c0"], 1: ["Reactor", "#8fd0ff"], 2: [id % 2 ? "Dish, linked" : "Dish", id % 2 ? "#5cf08c" : "#ffb866"], 3: ["Old lander", "#ffb866"], 4: ["Log", "#7cc8ff"], 5: ["Listening post", "#c9d1e0"] }[id >> 5];
+  if (kind === "rack") return ["Tool rack", "#ffb866"];
   if (kind === "lever") return [levers[id], taskLook[14].color];
   if (kind === "landmark") return id >= 100 ? ["Unknown signal", "#ffffff"] : [landmarks[id], "#c9d1e0"];
   if (kind === "person") return crew.get(id) && [crew.get(id).name, suits[crew.get(id).colour]];
@@ -433,15 +552,15 @@ function showFlight(mode, { up, speed, port, closing, angle, side }) {
 }
 
 function show(frame, data) {
-  const [oxygen, fuel, speed, heading, x, z, mode, prompt, value, progress, jet, motor, step, effort, , , health, down, target, up, port, closing, angle, side, first, sighted, range, power] = frame;
+  const [oxygen, fuel, speed, heading, x, z, mode, prompt, value, progress, jet, motor, step, effort, , , health, down, target, up, port, closing, angle, side, first, sighted, range, power, wait, building] = frame;
   const places = [], seen = new Set(), width = innerWidth, height = innerHeight;
   for (let i = 0; i < data.length; i += 8) {
     const kind = kinds[data[i]], id = data[i + 1], distance = data[i + 4], visible = data[i + 5];
     const [text, color] = describe(kind, id) ?? [];
     if (text === undefined) continue;
     places.push({ kind, id, text, color, distance, x: data[i + 6], z: data[i + 7] });
-    const near = { rover: 120, person: 700, base: 1e9, landmark: 1e9, task: 1e9, ping: 1e9, item: 0, alien: 0, sos: 1e9, pylon: 90, station: 1e9, helper: 90, breaker: 200, site: 1e9, lever: 14, thing: 9, cave: 900 }[kind];
-    if (!visible || distance > near || (kind === "base" && distance < 70) || (kind === "rover" && distance < 5)) continue;
+    const near = { rover: 120, person: 700, base: 1e9, landmark: 1e9, task: 1e9, ping: 1e9, item: 0, alien: 0, sos: 1e9, pylon: 90, station: 1e9, helper: 90, breaker: 200, site: 1e9, lever: 14, thing: 9, cave: 900, scan: 1e9, gate: 1e9, find: 400, far: 1e9, rack: 40 }[kind];
+    if (!visible || distance > near || (distance > 3000 && mode < 3 && ["task", "site", "landmark", "station"].includes(kind)) || (kind === "base" && distance < 70) || (kind === "gate" && !id && distance > 250) || (kind === "rover" && distance < 5)) continue;
     const key = kind + id;
     seen.add(key);
     let label = labels.get(key);
@@ -486,6 +605,20 @@ function show(frame, data) {
     if (mode === 6) notice(phone ? "It is pitch dark. The torch button lights the way, and charts it." : "It is pitch dark. F switches your torch on. Your chart shows only where you or those in touch have been.", true, 10);
     if (mode === 5) notice(phone ? "You float: fly where you look. The arrows go up and down. The way in is at the back of the hangar." : "You float: W flies where you look, Space and Shift go up and down. The way in is at the back of the hangar.", true, 8);
   }
+  const carried = tools[crew.get(me)?.tool], onGrid = prompt === 7 && value & 2;
+  const toolText = carried ? `${carried.name}${wait > 0 ? ` ${Math.ceil(wait)} s` : ""}` : "";
+  if ($("#tool").textContent !== toolText) $("#tool").textContent = toolText;
+  $("#tool").classList.toggle("waits", wait > 0);
+  if (phone) {
+    const button = $("#touch .tool"), words = onGrid ? "Race" : wait > 0 ? `${Math.ceil(wait)} s` : carried?.icon ?? "Tool";
+    button.hidden = down > 0 || !(onGrid || [0, 5, 6].includes(mode));
+    if (button.textContent !== words) button.textContent = words;
+  }
+  if (building) {
+    put("#building", `${parts[building].name}, ${parts[building].cost} of ${stock}`, phone ? "Look where it should go, then fire to build. The ring button stops." : "Look where it should go, and click to build. N or the right button stops.");
+    $("#building").classList.toggle("bad", value > 0);
+  }
+  show.building = building;
   const pace = `${Math.round(speed * 3.6)} km/h`;
   if ($("#speed").textContent !== pace) $("#speed").textContent = pace;
   const text = prompt ? prompts[prompt](value) : "";
@@ -510,6 +643,21 @@ function show(frame, data) {
   } else {
     drawMini($("#mini"), view);
     if ($("#map").open) drawMap($("#map canvas"), view);
+  }
+  // A voice comes from where its owner is. In the tunnels a signal is weak after 25 m, in a solar
+  // flare even sooner, and otherwise only far across the Moon.
+  radio.place((id) => {
+    const person = places.find((place) => place.kind === "person" && place.id === id);
+    if (!person) return null;
+    const reach = sky.event === 2 && sky.stage === 2 && mode <= 2 ? [12, 30] : mode === 6 ? [25, 60] : [300, 3000];
+    return { distance: person.distance, angle: Math.atan2(person.x - x, -(person.z - z)) + heading, weak: Math.max(0, Math.min(1, (person.distance - reach[0]) / (reach[1] - reach[0]))) };
+  });
+  if (training.running()) {
+    const { finished, passed, title, text, part } = training.follow({ mode, x, z, jet, sighted, shots, wrote, talks: radio.talking() }, phone);
+    put("#training", finished ? "" : title, text);
+    $("#training progress").value = part ?? 0;
+    if (passed) play([[659, 0], [880, 0.09]]);
+    if (finished) notice("That is all you need. Follow a column of light to the first task.", false, 9), play([[523, 0], [659, 0.1], [784, 0.2]]);
   }
   drawCompass($("#compass canvas"), view);
   updateSound({ jet, motor, step, effort });
@@ -539,7 +687,7 @@ function showButtons(mode, down, health) {
   $("#touch .sos").hidden = !(down > 0 || health < 0.35);
 }
 const looks = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -0.6], ArrowDown: [0, 0.6] };
-const presses = { KeyE: 1, KeyF: 2, KeyV: 4, KeyG: 8, KeyQ: 16, KeyX: 32, KeyB: 64 };
+const presses = { KeyE: 1, KeyF: 2, KeyV: 4, KeyG: 8, KeyQ: 16, KeyX: 32, KeyB: 64, KeyH: 128 };
 let firing = false, aiming = false;
 const typing = () => !$("#chat form").hidden;
 const busy = () => typing() || !!document.querySelector("dialog[open]");
@@ -572,6 +720,7 @@ $("#chat form").addEventListener("submit", (event) => {
   event.preventDefault();
   const text = $("#chat input").value.trim();
   if (text) {
+    wrote++;
     // The server's limit is in bytes.
     let short = text;
     while (new TextEncoder().encode(short).length > 200) short = [...short].slice(0, -1).join("");
@@ -587,16 +736,40 @@ function open(dialog) {
   letGo();
   if (dialog.id === "records") showRecords(dialog, element, suits);
   if (dialog.id === "people") showPeople();
+  if (dialog.id === "build") showParts();
   document.exitPointerLock?.();
   dialog.showModal();
 }
+// ---- building ----
+
+const canBuild = () => flightMode === 0;
+function showParts() {
+  $("#stock").textContent = stock;
+  for (const [i, button] of [...$("#parts").children].entries()) button.disabled = stock < parts[i + 1].cost || !canBuild();
+}
+$("#parts").append(...parts.slice(1).map(({ name, cost, how }, i) => element("button", { type: "button", onclick: () => { $("#build").close(); game._moon_build(i + 1); } },
+  element("span", {}, name, element("b", {}, String(cost))), element("small", {}, how))));
+$("#take-down").addEventListener("click", () => { $("#build").close(); game._moon_take_down(); });
+function build() {
+  if (show.building) { game._moon_build(0); return put("#building", ""); }
+  if (!canBuild()) return notice("You can build on foot, outside near the base.", true);
+  open($("#build"));
+}
+function skipTraining() {
+  training.skip();
+  if (!training.running()) put("#training", "");
+}
+$("#training button").addEventListener("click", skipTraining);
+$("#train").addEventListener("click", () => { $("#menu").close(); training.begin(); });
+
 for (const dialog of document.querySelectorAll("dialog")) {
   dialog.addEventListener("close", () => { if (!document.querySelector("dialog[open]")) capture(); });
   dialog.querySelector("[data-close]").addEventListener("click", () => dialog.close());
 }
 $("#map canvas").addEventListener("click", ({ offsetX, offsetY, target }) => {
   if (flightMode === 6) return notice("There is no signal for that down here.", true);
-  game._moon_point((offsetX / target.clientWidth - 0.5) * 6600, (offsetY / target.clientHeight - 0.5) * 6600);
+  const area = mapArea(view);
+  game._moon_point(area.x + (offsetX / target.clientWidth - 0.5) * area.shown, area.z + (offsetY / target.clientHeight - 0.5) * area.shown);
 });
 
 addEventListener("keydown", (event) => {
@@ -605,13 +778,15 @@ addEventListener("keydown", (event) => {
     if (event.code === "Escape") closeChat();
     return;
   }
-  for (const [code, id] of Object.entries({ KeyM: "map", KeyL: "records", Tab: "people" }))
+  for (const [code, id] of Object.entries({ KeyM: "map", KeyL: "records", KeyN: "build", Tab: "people" }))
     if (event.code === code && !event.repeat && $("#" + id).open && !(code === "Tab" && $("#people").contains(document.activeElement) && document.activeElement !== $("#people"))) { event.preventDefault(); return $("#" + id).close(); }
   if (busy() || event.metaKey || event.ctrlKey || event.altKey) return;
   if (event.code === "Enter" || event.code === "KeyT") { event.preventDefault(); return openChat(); }
   if (event.code === "KeyM") return open($("#map"));
   if (event.code === "KeyL") return open($("#records"));
   if (event.code === "Tab") { event.preventDefault(); return open($("#people")); }
+  if (event.code === "KeyN" && !event.repeat) return build();
+  if (event.code === "KeyY" && !event.repeat && training.running()) return skipTraining();
   if (event.code === "KeyC") return radio.press(true);
   if (event.code === "Escape") return open($("#menu"));  // when the mouse was not captured
   if (["Space", "Tab", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.code)) event.preventDefault();
@@ -739,6 +914,7 @@ if (phone) {
       more(false);
       if (press) pressed |= Number(press);
       else if (action === "chat") openChat();
+      else if (action === "build") build();
       else open($("#" + action));
     });
   }
@@ -809,7 +985,7 @@ function showRadio() {
 function showPeople() {
   const { settings } = radio, list = $("#people ul"), here = [...crew.values()].filter(({ id }) => id !== me);
   const away = Object.entries(settings.friends).filter(([account]) => !here.some((person) => String(person.account) === account)).map(([account, name]) => ({ account, name }));
-  for (const name of ["mic", "to", "hear"]) $("#people form").elements[name].value = settings[name];
+  for (const name of ["mic", "to", "hear", "space"]) $("#people form").elements[name].value = settings[name];
   $("#people form").elements.volume.value = settings.volume;
   $("#radio-trouble").textContent = radio.trouble;
   $("#radio-trouble").hidden = !radio.trouble;

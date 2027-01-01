@@ -101,8 +101,14 @@ Store::Store(const std::filesystem::path& file) {
          " stat INTEGER NOT NULL, value INTEGER NOT NULL, PRIMARY KEY (user_id, stat)) WITHOUT ROWID");
     exec("CREATE INDEX IF NOT EXISTS moon_players_score ON moon_players(score)");
     exec("CREATE TABLE IF NOT EXISTS moon_world (id INTEGER PRIMARY KEY CHECK (id = 1), tasks_done INTEGER NOT NULL)");
-    exec("INSERT OR IGNORE INTO moon_world VALUES (1, 0)");
+    exec("INSERT OR IGNORE INTO moon_world (id, tasks_done) VALUES (1, 0)");
     exec("CREATE TABLE IF NOT EXISTS moon_built (id INTEGER PRIMARY KEY, kind INTEGER NOT NULL, x INTEGER NOT NULL, z INTEGER NOT NULL)");
+    add_column("moon_world", "stock", "INTEGER NOT NULL DEFAULT 60");
+    exec("CREATE TABLE IF NOT EXISTS moon_parts ("
+         " id INTEGER PRIMARY KEY, kind INTEGER NOT NULL, x INTEGER NOT NULL, z INTEGER NOT NULL, facing INTEGER NOT NULL,"
+         " user_id INTEGER REFERENCES users(id) ON DELETE SET NULL)");
+    exec("CREATE TABLE IF NOT EXISTS moon_races ("
+         " user_id INTEGER PRIMARY KEY REFERENCES moon_players(user_id) ON DELETE CASCADE, ms INTEGER NOT NULL)");
 }
 
 Store::~Store() { sqlite3_close(db_); }
@@ -445,6 +451,59 @@ std::vector<MoonBuilt> Store::moon_built() {
     Statement q(db_, "SELECT kind, x, z FROM moon_built ORDER BY id");
     std::vector<MoonBuilt> out;
     while (q.step()) out.push_back({static_cast<int>(q.integer(0)), q.integer(1), q.integer(2)});
+    return out;
+}
+
+std::vector<MoonPart> Store::moon_parts() {
+    std::lock_guard lock(mutex_);
+    Statement q(db_, "SELECT id, kind, x, z, facing, user_id FROM moon_parts ORDER BY id");
+    std::vector<MoonPart> out;
+    while (q.step()) out.push_back({q.integer(0), static_cast<int>(q.integer(1)), q.integer(2), q.integer(3), static_cast<int>(q.integer(4)), q.integer(5)});
+    return out;
+}
+
+std::int64_t Store::add_moon_part(const MoonPart& part) {
+    std::lock_guard lock(mutex_);
+    // Nobody's, if the account was deleted while they played.
+    Statement q(db_, "INSERT INTO moon_parts (kind, x, z, facing, user_id) VALUES (?, ?, ?, ?, (SELECT id FROM users WHERE id = ?))");
+    q.bind(1, std::int64_t{part.kind}).bind(2, part.x).bind(3, part.z).bind(4, std::int64_t{part.facing}).bind(5, part.user_id).step();
+    return sqlite3_last_insert_rowid(db_);
+}
+
+void Store::remove_moon_part(std::int64_t id) {
+    std::lock_guard lock(mutex_);
+    Statement q(db_, "DELETE FROM moon_parts WHERE id = ?");
+    q.bind(1, id).step();
+}
+
+std::int64_t Store::moon_stock() {
+    std::lock_guard lock(mutex_);
+    Statement q(db_, "SELECT stock FROM moon_world");
+    return q.step() ? q.integer(0) : 0;
+}
+
+void Store::add_moon_stock(std::int64_t much) {
+    std::lock_guard lock(mutex_);
+    Statement q(db_, "UPDATE moon_world SET stock = MAX(0, stock + ?)");
+    q.bind(1, much).step();
+}
+
+bool Store::add_moon_race(std::int64_t user_id, std::int64_t ms) {
+    std::lock_guard lock(mutex_);
+    Statement before(db_, "SELECT ms FROM moon_races WHERE user_id = ?");
+    if (before.bind(1, user_id).step() && before.integer(0) <= ms) return false;
+    Statement q(db_, "INSERT INTO moon_races SELECT user_id, ?2 FROM moon_players WHERE user_id = ?1 ON CONFLICT(user_id) DO UPDATE SET ms = ?2");
+    q.bind(1, user_id).bind(2, ms).step();
+    return true;
+}
+
+std::vector<MoonRace> Store::moon_races(int most, std::int64_t user_id) {
+    std::lock_guard lock(mutex_);
+    Statement q(db_, "SELECT user_id, name, colour, ms FROM (SELECT *, ROW_NUMBER() OVER (ORDER BY ms, user_id) AS line FROM moon_races JOIN moon_players USING (user_id))"
+                     " WHERE line <= ?1 OR user_id = ?2 ORDER BY line");
+    q.bind(1, std::int64_t{most}).bind(2, user_id);
+    std::vector<MoonRace> out;
+    while (q.step()) out.push_back({q.integer(0), q.text(1), static_cast<int>(q.integer(2)), q.integer(3)});
     return out;
 }
 

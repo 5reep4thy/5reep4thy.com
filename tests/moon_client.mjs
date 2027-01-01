@@ -25,12 +25,12 @@ execFileSync("c++", ["-std=c++20", "-O2", "-I" + join(root, "game/shared"), "-x"
 int main(int c, char** v) { for (int i = 1; i + 1 < c; i += 2) std::printf("%f\\n", world::height(std::atof(v[i]), std::atof(v[i + 1]))); }` });
 export const heights = (points) => execFileSync(join(tools, "ground"), points.flat().map(String), { encoding: "utf8" }).trim().split("\n").map(Number);
 
-// `kinds` are the tasks that may open, as in SITE_MOON_TASKS.
-export async function serve(port, kinds) {
+// `kinds` are the tasks that may open, as in SITE_MOON_TASKS, and `event` what comes out of the sky at once, as in SITE_MOON_EVENT.
+export async function serve(port, kinds, event) {
   const data = mkdtempSync(join(tmpdir(), "5reep4thy-com-moon-test-"));
-  const self = { SITE: `http://127.0.0.1:${port}`, log: "", child: null,
+  const self = { SITE: `http://127.0.0.1:${port}`, data, log: "", child: null,
     async start() {
-      const env = { ...process.env, SITE_DATA: data, SITE_PORT: String(port), SITE_SIGNUP: "open", ...(kinds ? { SITE_MOON_TASKS: kinds } : {}) };
+      const env = { ...process.env, SITE_DATA: data, SITE_PORT: String(port), SITE_SIGNUP: "open", ...(kinds ? { SITE_MOON_TASKS: kinds } : {}), ...(event ? { SITE_MOON_EVENT: event } : {}) };
       const child = self.child = spawn(join(root, "build/5reep4thy-com-backend"), { cwd: root, env });
       await new Promise((resolve, reject) => {
         let out = "";
@@ -59,9 +59,9 @@ export async function account(SITE, name) {
 }
 
 // A small WebSocket client, as Node 18 has none. Resolves to the HTTP status if it is refused.
-export function open({ SITE, cookie }, { origin = SITE, version = 5 } = {}) {
+export function open({ SITE, cookie }, { origin = SITE, version = 6 } = {}) {
   const PORT = Number(new URL(SITE).port);
-  const p = { x: 0, y: 0, z: 0, orbit: 0, health: 100, aliens: new Map(), shots: [], sos: [], built: [], code: null, shift: null, id: 0, crew: [], people: new Map(), rovers: new Map(), tasks: [], chats: [], events: [], voices: [], earned: [], bearings: null, things: [], used: [], ball: null, cave: false, open: false, caveThings: [], caveUsed: [], signal: null, pings: [], found: 0, placed: 0, goodbye: null, closed: false, snapshots: 0, working: [0, 0] };
+  const p = { x: 0, y: 0, z: 0, orbit: 0, health: 100, aliens: new Map(), shots: [], sos: [], built: [], code: null, shift: null, id: 0, crew: [], people: new Map(), rovers: new Map(), tasks: [], chats: [], events: [], voices: [], earned: [], bearings: null, things: [], used: [], ball: null, cave: false, open: false, caveThings: [], caveUsed: [], signal: null, pings: [], found: 0, sky: null, strikes: [], finds: [], stock: 0, parts: [], notes: [], scans: [], toolsUsed: [], turrets: [], race: null, match: null, far: [], farUsed: [], placed: 0, goodbye: null, closed: false, snapshots: 0, working: [0, 0] };
   return new Promise((resolve, reject) => {
     const socket = connect(PORT, "127.0.0.1", () => socket.write(`GET /api/moon/play HTTP/1.1\r\nHost: 127.0.0.1:${PORT}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n`
       + `Sec-WebSocket-Key: ${randomBytes(16).toString("base64")}\r\nSec-WebSocket-Version: 13\r\n${origin ? `Origin: ${origin}\r\n` : ""}Cookie: ${cookie}\r\n\r\n`));
@@ -95,11 +95,11 @@ export function open({ SITE, cookie }, { origin = SITE, version = 5 } = {}) {
     };
     const read = (b) => {
       let at = 1;
-      const u8 = () => b[at++], f32 = () => (at += 4, b.readFloatLE(at - 4)), u32 = () => (at += 4, b.readUInt32LE(at - 4)), i16 = () => (at += 2, b.readInt16LE(at - 2));
+      const u8 = () => b[at++], f32 = () => (at += 4, b.readFloatLE(at - 4)), u32 = () => (at += 4, b.readUInt32LE(at - 4)), i16 = () => (at += 2, b.readInt16LE(at - 2)), u16 = () => (at += 2, b.readUInt16LE(at - 2));
       const text = () => { const n = u8(); at += n; return b.toString("utf8", at - n, at); };
       switch (b[0]) {
         case 1: p.id = u8(); p.found = b.readUInt16LE(at); break;
-        case 2: p.crew = Array.from({ length: u8() }, () => ({ id: u8(), colour: u8(), score: u32(), account: u32(), name: text() })); break;
+        case 2: p.crew = Array.from({ length: u8() }, () => ({ id: u8(), colour: u8(), tool: u8(), score: u32(), account: u32(), name: text() })); break;
         case 3: {
           p.snapshots++; u32(); p.people.clear();
           for (let n = u8(); n--;) { const id = u8(), x = f32(), y = f32(), z = f32(); at += 4; const flags = u8(); at += 2; const health = u8(); if (id === p.id) p.health = health; p.people.set(id, { x, y, z, flags, health, down: !!(flags & 64), orbit: !!(flags & 128) }); }
@@ -130,6 +130,18 @@ export function open({ SITE, cookie }, { origin = SITE, version = 5 } = {}) {
         case 21: p.open = !!u8(); p.caveThings = Array.from({ length: u8() }, u8); break;
         case 22: p.caveUsed.push([u8(), u8()]); break;
         case 23: p.signal = { base: !!u8(), linked: u32() }; break;
+        case 24: p.sky = { time: f32(), event: u8(), stage: u8(), left: u16(), x: f32(), z: f32() }; break;
+        case 25: p.strikes.push({ x: f32(), z: f32(), ms: u16() }); break;
+        case 26: p.finds = Array.from({ length: u8() }, () => ({ number: u8(), kind: u8(), x: f32(), z: f32() })); break;
+        case 27: p.stock = u32(); p.parts = Array.from({ length: u8() }, () => ({ number: u8(), kind: u8(), x: f32(), z: f32(), facing: u8(), owner: u32() })); break;
+        case 28: p.notes.push(text()); break;
+        case 29: p.scans.push({ id: u8(), list: Array.from({ length: u8() }, () => ({ what: u8(), x: f32(), z: f32() })) }); break;
+        case 30: p.toolsUsed.push({ id: u8(), tool: u8(), x: f32(), y: f32(), z: f32() }); break;
+        case 31: p.turrets.push({ part: u8(), x: f32(), y: f32(), z: f32() }); break;
+        case 32: p.race = { stage: u8(), time: u16() / 10, racers: Array.from({ length: u8() }, () => ({ id: u8(), gates: u8(), ms: u32() })) }; break;
+        case 33: p.match = { stage: u8(), left: u16(), goals: [u8(), u8()], teams: [u32(), u32()] }; break;
+        case 34: p.far = Array.from({ length: u8() }, u8); break;
+        case 35: p.farUsed.push([u8(), u8()]); break;
       }
       assert.equal(at <= b.length, true, "short message " + b[0]);
     };
@@ -185,6 +197,7 @@ export async function join_in(server, name, colour = 1) {
   const who = await account(server.SITE, name);
   assert.equal((await who.call("moon", { name: name + " Crew", colour })).status, 200);
   const p = await open(who);
+  p.who = who;
   await until("the world", () => p.placed && p.snapshots && p.tasks.length);
   return p;
 }

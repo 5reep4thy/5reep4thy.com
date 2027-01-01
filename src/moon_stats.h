@@ -26,6 +26,13 @@ enum class Stat {
     descents,     // into the tunnels
     crystals,
     hearts,       // visits to the one down there
+    races,
+    race_wins,    // against someone
+    match_wins,
+    far_visits,
+    far_links,    // the far side's radio put to work
+    finds,        // picked up after a meteor shower or a quake
+    parts,        // built
 };
 
 struct Achievement {
@@ -56,6 +63,13 @@ inline constexpr std::array kAchievements{
     Achievement{Stat::descents, 1, "Into the dark", "Take the lift down into the tunnels"},
     Achievement{Stat::crystals, 20, "Glimmer", "Be in touch when 20 crystals are found in the tunnels"},
     Achievement{Stat::hearts, 1, "Heart of the Moon", "Find what is at the end of the tunnels"},
+    Achievement{Stat::races, 1, "Round the block", "Finish a rover race"},
+    Achievement{Stat::race_wins, 3, "Pole position", "Win 3 races against someone"},
+    Achievement{Stat::match_wins, 1, "Home team", "Win a match in the ball court"},
+    Achievement{Stat::far_visits, 1, "Out of earshot", "Set foot on the far side"},
+    Achievement{Stat::far_links, 1, "Can you hear me now", "Help the far side reach the base by radio"},
+    Achievement{Stat::finds, 10, "After the storm", "Pick up 10 meteorites or geodes"},
+    Achievement{Stat::parts, 5, "Architect", "Build 5 things"},
 };
 
 inline std::int64_t count(const MoonPlayer& player, const std::map<int, std::int64_t>& stats, Stat stat) {

@@ -1,6 +1,8 @@
 // The maps and the compass, drawn from above with north up. The game works out the relief.
-const world = 8192, shown = 6600;  // metres across the relief, and across the large map
-const onRim = ["task", "base", "ping", "sos", "station", "site"];
+const world = 8192;  // metres across the relief
+// What the large map shows: the land around the base, or the far side for whoever is there.
+export const mapArea = ({ x, z }) => x > 3000 && z < -3000 ? { x: 3600, z: -3600, shown: 980 } : { x: 0, z: 0, shown: 6600 };
+const onRim = ["task", "base", "ping", "sos", "station", "site", "gate", "far"];
 let relief;
 
 export function setRelief(pixels, size) {
@@ -16,7 +18,7 @@ function dot(context, x, y, { kind, color }, scale) {
   } else if (kind === "base") {
     context.rect(x - 5 * scale, y - 5 * scale, 10 * scale, 10 * scale);
   } else {
-    context.arc(x, y, ({ item: 2.5, person: 5, ping: 6, landmark: 3.5, alien: 3.5, sos: 7, station: 5 }[kind] ?? 3) * scale, 0, 7);
+    context.arc(x, y, ({ gate: 5, far: 5, scan: 4.5, find: 4, item: 2.5, person: 5, ping: 6, landmark: 3.5, alien: 3.5, sos: 7, station: 5 }[kind] ?? 3) * scale, 0, 7);
   }
   context.fillStyle = color;
   context.fill();
@@ -64,28 +66,39 @@ export function drawMini(canvas, { x, z, heading, places, me }) {
 }
 
 export function drawMap(canvas, { x, z, heading, places, me }) {
-  const context = canvas.getContext("2d"), size = canvas.width, scale = size / shown;
-  const pixel = relief.width / world, edge = (world - shown) / 2;
-  context.drawImage(relief, edge * pixel, edge * pixel, shown * pixel, shown * pixel, 0, 0, size, size);
-  const at = (value) => (value + shown / 2) * scale;
+  const area = mapArea({ x, z }), { shown } = area, context = canvas.getContext("2d"), size = canvas.width, scale = size / shown;
+  const pixel = relief.width / world;
+  context.fillStyle = "#1a1e27";
+  context.fillRect(0, 0, size, size);
+  context.drawImage(relief, (area.x + world / 2 - shown / 2) * pixel, (area.z + world / 2 - shown / 2) * pixel, shown * pixel, shown * pixel, 0, 0, size, size);
+  const across = (value) => (value - area.x + shown / 2) * scale, down = (value) => (value - area.z + shown / 2) * scale;
+  const margin = (value) => Math.max(18, Math.min(size - 18, value));
   context.strokeStyle = "rgb(255 255 255 / 0.35)";
   context.lineWidth = 1.5;
   context.beginPath();
-  context.arc(size / 2, size / 2, 3000 * scale, 0, 7);
+  context.arc(size / 2, size / 2, (area.x ? 330 : 3000) * scale, 0, 7);
   context.stroke();
   context.font = "600 21px 'Avenir Next', 'Segoe UI', system-ui, sans-serif";
   context.textBaseline = "middle";
   for (const place of places) {
-    if (["item", "alien", "pylon", "helper", "breaker", "lever", "thing"].includes(place.kind)) continue;
-    dot(context, at(place.x), at(place.z), place, 1.6);
+    if (["item", "alien", "pylon", "helper", "breaker", "lever", "thing", "rack"].includes(place.kind)) continue;
+    let px = across(place.x), py = down(place.z);
+    if (px < 0 || py < 0 || px > size || py > size) {
+      if (!onRim.includes(place.kind)) continue;
+      px = margin(px), py = margin(py);  // somewhere beyond the edge
+    }
+    dot(context, px, py, place, 1.6);
     if (place.kind === "rover") continue;
     context.lineWidth = 5;
     context.strokeStyle = "rgb(0 0 0 / 0.8)";
     context.fillStyle = "#fff";
-    context.strokeText(place.text, at(place.x) + 16, at(place.z));
-    context.fillText(place.text, at(place.x) + 16, at(place.z));
+    const left = px > size * 0.8;
+    context.textAlign = left ? "right" : "left";
+    context.strokeText(place.text, px + (left ? -16 : 16), py);
+    context.fillText(place.text, px + (left ? -16 : 16), py);
   }
-  arrow(context, at(x), at(z), heading, me, 1.9);
+  context.textAlign = "left";
+  arrow(context, across(x), down(z), heading, me, 1.9);
 }
 
 // Down in the tunnels there is no map, only a chart of where this player and those in touch have

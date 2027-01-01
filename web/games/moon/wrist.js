@@ -2,7 +2,7 @@
 import { drawChart, drawMini } from "/games/moon/chart.js";
 
 const canvas = new OffscreenCanvas(640, 400), map = new OffscreenCanvas(300, 300);
-const shown = { task: 1, site: 1, base: 1, sos: 1, station: 1, person: 1, cave: 1 };
+const shown = { task: 1, site: 1, base: 1, sos: 1, station: 1, person: 1, cave: 1, gate: 1, far: 1, scan: 1 };
 const metres = (far) => far >= 1000 ? `${(far / 1000).toFixed(1)} km` : `${Math.round(far)} m`;
 
 export function drawWrist({ oxygen, fuel, health, speed, mode, view, chart, signal, tasks, shift, time }) {

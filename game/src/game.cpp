@@ -6,12 +6,14 @@
 #include "figures.h"
 #include "jobs.h"
 #include "net.h"
+#include "outside.h"
 #include "renderer.h"
 #include "scenery.h"
 #include "space.h"
 #include "terrain.h"
 #include "ui.h"
 
+#include <outpost.h>
 #include <protocol.h>
 #include <station.h>
 #include <world.h>
@@ -71,7 +73,7 @@ struct Task {
     std::vector<Item> items;
 };
 struct Member {
-    int id, colour;
+    int id, colour, tool;
     std::uint32_t score, account;
     std::string name;
 };
@@ -141,6 +143,9 @@ public:
     void say(const char* text) { net_.send(Writer(ToServer::chat).text(text).take()); }
     void talk(const char* speech) { net_.send(Writer(ToServer::voice).bytes({speech, kVoiceSize}).take()); }
     void set_radio(int flags, std::uint32_t talk_to, std::uint32_t hear) { net_.send(Writer(ToServer::radio).put(static_cast<std::uint8_t>(flags)).put(talk_to).put(hear).take()); }
+    // What the player is about to build, an outpost::Part, or 0 to stop.
+    void build(int part) { building_ = part; }
+    void take_down();
     const std::uint8_t* chart() const { return cavern_.chart.data(); }
     void point_at(float x, float z) { net_.send(Writer(ToServer::ping).put(x).put(z).take()); }
 
@@ -148,19 +153,25 @@ private:
     void receive(Reader& in);
     void receive_snapshot(Reader& in);
     void receive_tasks(Reader& in);
+    void tell_parts();
+    bool receive_outside(ToClient type, Reader& in);
     void walk(const ui::Input& input, float dt);
     void float_about(const ui::Input& input, float dt);
     void fly(const ui::Input& input, float dt);
     void shoot(const ui::Input& input, float dt);
     void add_bolt(Vec3 from, Vec3 to, int colour, bool hit);
     void breathe(float dt);
+    void use_tool();
+    void plan(const ui::Input& input);  // where it will stand, while building
+    bool pulled(float dt);              // by the hook
+    bool on_grid() const;
     void find_work(const ui::Input& input, float dt);
     void update_others(float dt);
     void place_camera(const ui::Input& input, float dt);
     void draw_hands(const ui::Input& input, float dt, float time);
     float range(Vec3 from, Vec3 ahead, float most) const;  // to the first thing in the way
     bool own_eyes() const { return joined_ && placed_ && first_person_ && !in_rocket() && !telescope_; }
-    bool can_aim() { return !down_ && !driving() && !in_rocket() && !me_.carries && !telescope_ && !work_task_; }
+    bool can_aim() { return !building_ && !down_ && !driving() && !in_rocket() && !me_.carries && !telescope_ && !work_task_; }
     void draw_tasks();
     // Its lens is under the station, or on top of it to look up, so that nothing is in the way.
     static Vec3 telescope_at(float pitch) { return space::vec(station::at(pitch < 0 ? station::Spot{0, -35, -42} : station::Spot{0, 29, -42})); }
@@ -237,6 +248,17 @@ private:
     std::map<int, double> sos_;  // who calls for help, and until when it shows
     std::vector<Bolt> bolts_;
     std::vector<Built> built_;
+    Outside outside_;
+    outpost::Tool tool_{};
+    std::array<double, outpost::kTools> tool_ready_{};  // when each can be used again
+    bool hooked_ = false;
+    Vec3 hook_;
+    float hook_time_ = 0, hook_far_ = 0;
+    int building_ = 0;
+    Outside::Standing planned_;
+    std::string why_not_;
+    bool may_build_ = false, placing_ = true;  // placing_: the button is still down
+    std::uint32_t account_ = 0;
     bool orbit_ = false, down_ = false, target_ = false;
     float health_ = 1, reload_ = 0, aiming_ = 0, air_yaw_ = 0;
     unsigned found_ = 0;
@@ -253,8 +275,142 @@ private:
 
 // ---- messages ----
 
+void Game::tell_parts() {
+    const auto& parts = outside_.parts;
+    const auto own = std::count_if(parts.begin(), parts.end(), [&](const auto& p) { return p.second.account == account_; });
+    tell("parts", ",\"stock\":" + std::to_string(outside_.stock) + ",\"count\":" + std::to_string(parts.size()) + ",\"own\":" + std::to_string(own));
+}
+
+bool Game::receive_outside(ToClient type, Reader& in) {
+    using namespace outpost;
+    const auto num = [](const char* key, double value) { return ",\"" + std::string(key) + "\":" + number(value); };
+    const auto place = [&](float up = 0) { const float x = in.get<float>(), z = in.get<float>(); return Vec3{x, world::height(x, z) + up, z}; };
+    Outside& o = outside_;
+    switch (type) {
+        case ToClient::sky: {
+            o.told = in.get<float>(), o.told_at = now_;
+            o.event = in.get<outpost::Event>(), o.stage = in.get<Stage>();
+            const int left = in.get<std::uint16_t>();
+            const Vec3 at = place();
+            tell("sky", num("time", o.told) + num("event", static_cast<int>(o.event)) + num("stage", static_cast<int>(o.stage)) + num("left", left) + num("far", std::hypot(at.x - me_.at.x, at.z - me_.at.z)));
+            return true;
+        }
+        case ToClient::strike: {
+            const Vec3 at = place();
+            const double ms = in.get<std::uint16_t>();
+            if (in.ok()) o.strikes.push_back({at, now_ + ms / 1000});
+            return true;
+        }
+        case ToClient::finds:
+            o.finds.clear();
+            for (int n = in.get<std::uint8_t>(); n > 0; --n) {
+                const int which = in.get<std::uint8_t>();
+                const auto kind = in.get<Find>();
+                const Vec3 at = place();
+                if (in.ok()) o.finds.push_back({which, kind, at});
+            }
+            return true;
+        case ToClient::parts: {
+            const auto before = std::move(o.parts);
+            o.parts.clear();
+            o.stock = in.get<std::uint32_t>();
+            for (int n = in.get<std::uint8_t>(); n > 0; --n) {
+                const int which = in.get<std::uint8_t>();
+                Outside::Standing part;
+                part.kind = in.get<Part>(), part.at.x = in.get<float>(), part.at.z = in.get<float>();
+                part.yaw = part.aim = static_cast<float>(in.get<std::uint8_t>()) / 256 * 2 * kPi, part.account = in.get<std::uint32_t>();
+                if (!in.ok() || static_cast<int>(part.kind) < 1 || static_cast<int>(part.kind) > kPartKinds) return true;
+                const auto old = before.find(which);
+                if (old != before.end() && old->second.at.x == part.at.x && old->second.at.z == part.at.z) part.at.y = old->second.at.y, part.aim = old->second.aim;
+                else part.at.y = stands(part.kind, part.at.x, part.at.z);
+                o.parts[which] = part;
+            }
+            o.settle(scenery_);
+            tell_parts();
+            return true;
+        }
+        case ToClient::note: tell("note", ",\"text\":" + quoted(in.text())); return true;
+        case ToClient::scan: {
+            const int id = in.get<std::uint8_t>(), n = in.get<std::uint8_t>();
+            o.marks.clear();
+            for (int i = 0; i < n; ++i) {
+                const auto what = in.get<Scanned>();
+                Vec3 at = place();
+                if (what == Scanned::crystal) at.y = cave::at(at.x, at.z).floor;
+                if (in.ok()) o.marks.push_back({what, at, now_ + 14});
+            }
+            tell("scan", num("id", id) + num("count", n));
+            return true;
+        }
+        case ToClient::tool_used: {
+            const int id = in.get<std::uint8_t>();
+            const auto tool = in.get<Tool>();
+            const Vec3 to{in.get<float>(), in.get<float>(), in.get<float>()};
+            const auto it = others_.find(id);
+            if (!in.ok() || (id != me_id_ && it == others_.end())) return true;
+            const Vec3 at = id == me_id_ ? me_.at : it->second.person.at;
+            if (tool == Tool::hook) o.ropes.push_back({id, to, now_ + 1.6});
+            else o.pulses.push_back({at, now_, tool == Tool::kit ? Vec3{0.3f, 1, 0.5f} : Vec3{0.4f, 0.75f, 1}, tool == Tool::kit ? kKitRange : 60});
+            tell("toolUsed", num("id", id) + num("tool", static_cast<int>(tool)) + num("far", length(at - me_.at)));
+            return true;
+        }
+        case ToClient::turret: {
+            const auto it = o.parts.find(in.get<std::uint8_t>());
+            const Vec3 to{in.get<float>(), in.get<float>(), in.get<float>()};
+            if (!in.ok() || it == o.parts.end()) return true;
+            const Vec3 from = it->second.at + Vec3{0, 1.65f, 0}, way = to - from;
+            it->second.aim = std::atan2(-way.x, -way.z);
+            add_bolt(from + normalize(way) * 1.1f, to, 0, true);
+            if (length(from - me_.at) < 80) tell("shot");
+            return true;
+        }
+        case ToClient::race: {
+            o.race = in.get<Stage>();
+            const double time = in.get<std::uint16_t>() / 10.0;
+            o.racers.clear();
+            std::string list;
+            for (int n = in.get<std::uint8_t>(); n > 0; --n) {
+                Outside::Racer r;
+                r.id = in.get<std::uint8_t>(), r.gates = in.get<std::uint8_t>(), r.ms = in.get<std::uint32_t>();
+                if (!in.ok()) break;
+                o.racers.push_back(r);
+                list += (list.empty() ? "" : ",") + std::string("{\"id\":") + std::to_string(r.id) + num("gates", r.gates) + num("ms", r.ms) + "}";
+            }
+            tell("race", num("stage", static_cast<int>(o.race)) + num("time", time) + num("all", kGateCount - 1) + ",\"racers\":[" + list + "]");
+            return true;
+        }
+        case ToClient::match: {
+            o.match = in.get<Stage>();
+            const int left = in.get<std::uint16_t>(), a = in.get<std::uint8_t>(), b = in.get<std::uint8_t>();
+            const auto one = in.get<std::uint32_t>(), two = in.get<std::uint32_t>();
+            inside_.playing = o.match != Stage::none;
+            tell("match", num("stage", static_cast<int>(o.match)) + num("left", left) + ",\"goals\":[" + std::to_string(a) + "," + std::to_string(b) + "],\"teams\":[" + std::to_string(one) + "," + std::to_string(two) + "]");
+            return true;
+        }
+        case ToClient::far_side: {
+            bool linked = true;
+            for (int i = 0, n = in.get<std::uint8_t>(); i < n; ++i) {
+                const auto state = in.get<std::uint8_t>();
+                if (i >= kFarCount) continue;
+                o.far[static_cast<std::size_t>(i)] = state;
+                linked &= kFar[i].kind != FarKind::dish || state;
+            }
+            tell("farSide", num("linked", linked));
+            return true;
+        }
+        case ToClient::far_used: {
+            const int id = in.get<std::uint8_t>(), thing = in.get<std::uint8_t>();
+            if (in.ok() && thing < kFarCount) tell("farUsed", num("id", id) + num("kind", static_cast<int>(kFar[thing].kind)));
+            return true;
+        }
+        default: return false;
+    }
+}
+
 void Game::receive(Reader& in) {
-    switch (static_cast<ToClient>(in.get<std::uint8_t>())) {
+    const auto type = static_cast<ToClient>(in.get<std::uint8_t>());
+    if (receive_outside(type, in)) return;
+    switch (type) {
         case ToClient::welcome:
             me_id_ = in.get<std::uint8_t>();
             found_ = in.get<std::uint16_t>();
@@ -266,10 +422,10 @@ void Game::receive(Reader& in) {
             std::string list;
             for (int n = in.get<std::uint8_t>(); n > 0; --n) {
                 Member m;
-                m.id = in.get<std::uint8_t>(), m.colour = in.get<std::uint8_t>(), m.score = in.get<std::uint32_t>(), m.account = in.get<std::uint32_t>(), m.name = in.text();
+                m.id = in.get<std::uint8_t>(), m.colour = in.get<std::uint8_t>(), m.tool = in.get<std::uint8_t>(), m.score = in.get<std::uint32_t>(), m.account = in.get<std::uint32_t>(), m.name = in.text();
                 list += (list.empty() ? "" : ",") + std::string("{\"id\":") + std::to_string(m.id) + ",\"colour\":" + std::to_string(m.colour) +
-                        ",\"score\":" + std::to_string(m.score) + ",\"account\":" + std::to_string(m.account) + ",\"name\":" + quoted(m.name) + "}";
-                if (m.id == me_id_) me_.colour = m.colour;
+                        ",\"tool\":" + std::to_string(m.tool) + ",\"score\":" + std::to_string(m.score) + ",\"account\":" + std::to_string(m.account) + ",\"name\":" + quoted(m.name) + "}";
+                if (m.id == me_id_) me_.colour = m.colour, tool_ = static_cast<outpost::Tool>(m.tool), account_ = m.account, tell_parts();
                 else others_[m.id].person.colour = m.colour;
                 crew_.push_back(std::move(m));
             }
@@ -301,7 +457,7 @@ void Game::receive(Reader& in) {
             if (where == 2 && !cave_) cavern_.forget();
             cave_ = where == 2;
             if (orbit && !orbit_) look_yaw_ = kPi, look_pitch_ = 0;  // out of the hub
-            orbit_ = orbit, telescope_ = false;
+            orbit_ = orbit, telescope_ = hooked_ = false;
             me_.at = pivot_ = at;
             me_.grounded = !orbit, me_.jet = false;
             velocity_ = {};
@@ -432,6 +588,7 @@ void Game::receive(Reader& in) {
             net_.stop();
             tell("goodbye", ",\"text\":" + quoted(in.text()));
             break;
+        default: break;
     }
 }
 
@@ -577,6 +734,23 @@ void Game::dust(Vec3 at, int count, float speed) {
     }
 }
 
+bool Game::pulled(float dt) {
+    if (!hooked_) return false;
+    const Vec3 way = hook_ - me_.at - Vec3{0, 1.2f, 0};
+    const float far = length(way);
+    hook_time_ += dt;
+    // Let go there, or when something is in the way.
+    if (far < 2.2f || down_ || work_task_ || hook_time_ > 4.5f || (hook_time_ > 0.5f && far > hook_far_ - dt * 1.5f)) {
+        hooked_ = false;
+        velocity_ = velocity_ * 0.3f + Vec3{0, orbit_ ? 0 : 1.9f, 0};
+        return false;
+    }
+    hook_far_ = far;
+    velocity_ = mix(velocity_, way * (outpost::kHookSpeed / far), ease(7, dt));
+    me_.grounded = false;
+    return true;
+}
+
 void Game::walk(const ui::Input& input, float dt) {
     const int held = static_cast<int>(input.held);
     const Vec3 ahead{-std::sin(look_yaw_), 0, -std::cos(look_yaw_)}, right{-ahead.z, 0, ahead.x};
@@ -592,7 +766,9 @@ void Game::walk(const ui::Input& input, float dt) {
     const Vec3 normal = normalize({world::height(me_.at.x - 0.4f, me_.at.z) - world::height(me_.at.x + 0.4f, me_.at.z), 0.8f,
                                    world::height(me_.at.x, me_.at.z - 0.4f) - world::height(me_.at.x, me_.at.z + 0.4f)});
     const bool steep = !cave_ && normal.y < 0.62f && floor <= world::height(me_.at.x, me_.at.z) + 0.01f;
-    if (me_.grounded) {
+    if (pulled(dt)) {
+        me_.jet = false;
+    } else if (me_.grounded) {
         const Vec3 target = wish * (fastest * much);
         const float hold = ease(steep ? 1.2f : 7, dt);
         velocity_.x = mix(velocity_.x, target.x, hold), velocity_.z = mix(velocity_.z, target.z, hold);
@@ -646,7 +822,7 @@ void Game::walk(const ui::Input& input, float dt) {
             const Vec3 to = r.rover.place(out);
             me_.at.x = to.x, me_.at.z = to.z;
         }
-    if (const float far = std::hypot(me_.at.x, me_.at.z); far > world::kRadius) me_.at.x *= world::kRadius / far, me_.at.z *= world::kRadius / far;
+    if (!cave_) world::keep_in(me_.at.x, me_.at.z);
 
     const float below = floor_at(kStepHeight + 0.3f);
     if (me_.grounded) {
@@ -675,7 +851,7 @@ void Game::float_about(const ui::Input& input, float dt) {
     Vec3 wish = ahead * input.forward + right * input.right + Vec3{0, (held & ui::jump ? 1.0f : 0.0f) - (held & ui::sprint ? 1.0f : 0.0f), 0};
     if (length(wish) > 1) wish = normalize(wish);
     if (down_ || work_task_ || telescope_) wish = {};
-    velocity_ = mix(velocity_, wish * (me_.carries ? 5.0f : 8.5f), ease(length(wish) > 0.05f ? 1.6f : 1.1f, dt));
+    if (!pulled(dt)) velocity_ = mix(velocity_, wish * (me_.carries ? 5.0f : 8.5f), ease(length(wish) > 0.05f ? 1.6f : 1.1f, dt));
     me_.at += velocity_ * dt;
     Vec3 middle = me_.at + Vec3{0, 1, 0}, normal;
     if (space::push_out(middle, 0.75f, &normal)) {
@@ -731,7 +907,7 @@ void Game::shoot(const ui::Input& input, float dt) {
     reload_ = std::max(0.0f, reload_ - dt), aiming_ = std::max(0.0f, aiming_ - dt);
     target_ = false, range_ = -1;
     hands_.kick = mix(hands_.kick, 0, ease(13, dt));
-    if (down_ || driving() || in_rocket() || me_.carries || telescope_) return void(aiming_ = 0);
+    if (down_ || driving() || in_rocket() || me_.carries || telescope_ || building_) return void(aiming_ = 0);
     // From the player on, not from the camera behind them.
     const Vec3 ahead = looking(), eye = renderer_.eye();
     const float start = std::max(0.0f, dot(me_.at + Vec3{0, 1.4f, 0} - eye, ahead));
@@ -765,7 +941,9 @@ void Game::breathe(float dt) {
         const auto& t = cave::kThings[i];
         if (t.kind == cave::Kind::lift || (t.kind == cave::Kind::post && cavern_.states[i])) air |= cave::distance({me_.at.x, me_.at.z}, cave::place(t)) < cave::kAir;
     }
-    const bool safe = my_rover_ || (cave_ ? air : orbit_ ? room() >= 0 || length(me_.at - space::vec(station::kMiddle)) < 14 : std::hypot(me_.at.x, me_.at.z) < 48);
+    const float far = world::far_side(me_.at.x, me_.at.z) ? std::hypot(me_.at.x - world::kFarX, me_.at.z - world::kFarZ) : 1e6f;
+    const bool outpost = far < (outside_.far[0] ? outpost::kFarAirOn : outpost::kFarAir) || outside_.in_room(me_.at);
+    const bool safe = my_rover_ || (!cave_ && !orbit_ && outpost) || (cave_ ? air : orbit_ ? room() >= 0 || length(me_.at - space::vec(station::kMiddle)) < 14 : std::hypot(me_.at.x, me_.at.z) < 48);
     oxygen_ = std::clamp(oxygen_ + (safe ? dt / 8 : -dt / kOxygenTime * (me_.speed > 4 ? 1.25f : 1)), 0.0f, 1.0f);
     if (oxygen_ > 0) {
         faint_ = std::max(0.0f, faint_ - dt * 0.7f);
@@ -777,6 +955,82 @@ void Game::breathe(float dt) {
     velocity_ = {};
     oxygen_ = 1;
     tell("rescued");
+}
+
+// ---- tools and building ----
+
+bool Game::on_grid() const {
+    return outside_.race == outpost::Stage::none && my_rover_ && !in_rocket() && std::hypot(me_.at.x - outpost::kGates[0].x, me_.at.z - outpost::kGates[0].z) < outpost::kGrid;
+}
+
+void Game::use_tool() {
+    using outpost::Tool;
+    if (driving() && on_grid()) return net_.send(Writer(ToServer::race).take());
+    if (down_ || my_rover_ || telescope_ || building_) return;
+    if (tool_ == Tool::none) return tell("noTool");
+    double& ready = tool_ready_[static_cast<std::size_t>(tool_)];
+    if (now_ < ready) return;
+    Vec3 to = me_.at;
+    if (tool_ == Tool::hook) {
+        const Vec3 ahead = looking(), eye = renderer_.eye();
+        const Vec3 from = eye + ahead * std::max(0.0f, dot(me_.at + Vec3{0, 1.4f, 0} - eye, ahead));
+        float far = range(from, ahead, outpost::kHookRange);
+        if (!orbit_ && !cave_)
+            for (float d = 2; d < far; d += 0.3f) {  // rocks and buildings as well
+                Vec3 p = from + ahead * d;
+                if (scenery_.push_out(p, 0.05f, 0)) far = d;
+            }
+        if (far > outpost::kHookRange - 0.5f) return tell("note", ",\"text\":\"Nothing there to hook on to. It reaches 48 m.\"");
+        to = hook_ = from + ahead * far;
+        hooked_ = true, hook_time_ = 0, hook_far_ = 1e9f;
+    }
+    ready = now_ + static_cast<double>(tool_ == Tool::hook ? outpost::kHookEvery : tool_ == Tool::kit ? outpost::kKitEvery : outpost::kScanEvery);
+    send_state(true);
+    net_.send(Writer(ToServer::use_tool).put(to.x).put(to.y).put(to.z).take());
+}
+
+void Game::plan(const ui::Input& input) {
+    if (!building_) return void(placing_ = true);
+    const int held = static_cast<int>(input.held);
+    if (down_ || my_rover_ || orbit_ || cave_ || me_.carries || (held & ui::sight)) {
+        building_ = 0;
+        return tell("planned", ",\"part\":0");
+    }
+    const auto kind = static_cast<outpost::Part>(building_);
+    // Where the player looks, but not further than they reach.
+    const Vec3 ahead = looking(), eye = renderer_.eye();
+    const float most = outpost::kBuildReach, least = outpost::part(kind).radius + 1;
+    float far = most;
+    for (float d = 0.5f; d < 40; d += 0.25f)
+        if (const Vec3 p = eye + ahead * d; p.y < world::height(p.x, p.z)) { far = std::hypot(p.x - me_.at.x, p.z - me_.at.z); break; }
+    far = std::clamp(far, least, most);
+    planned_.kind = kind;
+    planned_.at = me_.at + Vec3{-std::sin(look_yaw_), 0, -std::cos(look_yaw_)} * far;
+    planned_.yaw = planned_.aim = look_yaw_;
+    planned_.at.y = outpost::stands(kind, planned_.at.x, planned_.at.z);
+    const char* why = outside_.stock < static_cast<std::uint32_t>(outpost::part(kind).cost) ? "The stock is too low for that." : outpost::unfit(kind, planned_.at.x, planned_.at.z);
+    for (const auto& [which, part] : outside_.parts)
+        if (!why && std::hypot(part.at.x - planned_.at.x, part.at.z - planned_.at.z) < outpost::part(kind).radius + outpost::part(part.kind).radius) why = "Something already stands there.";
+    may_build_ = !why;
+    if (const std::string now = why ? why : ""; now != why_not_) why_not_ = now, tell("whyNot", ",\"text\":" + quoted(now));
+    const bool places = (held & ui::shoot) || (static_cast<int>(input.pressed) & ui::use);
+    if (!places) placing_ = false;
+    if (!places || placing_ || !may_build_) return;
+    const int facing = static_cast<int>(std::lround(planned_.yaw / (2 * kPi) * 256)) & 255;
+    net_.send(Writer(ToServer::build).put(kind).put(planned_.at.x).put(planned_.at.z).put(static_cast<std::uint8_t>(facing)).take());
+    building_ = 0, placing_ = true;
+    reload_ = 0.5f;
+    tell("planned", ",\"part\":0");
+}
+
+// The nearest of their own.
+void Game::take_down() {
+    int which = 0;
+    float best = outpost::kBuildReach;
+    for (const auto& [number, part] : outside_.parts)
+        if (const float d = std::hypot(part.at.x - me_.at.x, part.at.z - me_.at.z); part.account == account_ && d < best) best = d, which = number;
+    if (!which || orbit_ || cave_) return tell("note", ",\"text\":\"Nothing that you built is close by.\"");
+    net_.send(Writer(ToServer::unbuild).put(static_cast<std::uint8_t>(which)).take());
 }
 
 void Game::find_work(const ui::Input& input, float dt) {
@@ -801,15 +1055,16 @@ void Game::find_work(const ui::Input& input, float dt) {
     if (my_rover_) {
         const Rocket& rocket = mine()->rocket;
         if (in_rocket() && !rocket.docked && rocket.altitude() > 2) return;
-        say(rocket.docked ? Prompt::aboard : in_rocket() ? Prompt::landed : Prompt::leave, driving());
+        say(rocket.docked ? Prompt::aboard : in_rocket() ? Prompt::landed : Prompt::leave, static_cast<float>(driving() + 2 * (driving() && on_grid())));
         if (pressed) net_.send(Writer(ToServer::leave).take());
         return;
     }
+    if (building_) return say(Prompt::build, !may_build_);
     const auto away = [&](Vec3 at) { return orbit_ ? length(me_.at - at) : std::hypot(me_.at.x - at.x, me_.at.z - at.z); };
     const auto work = [&](int task, int item) {
         if (!held || (!me_.grounded && !orbit_)) return;
         work_task_ = task, work_item_ = item;
-        work_time_ = was_task == task && was_item == item ? work_time_ + dt : 0;
+        work_time_ = was_task == task && was_item == item ? work_time_ + dt * (task == kReviving && tool_ == outpost::Tool::kit ? outpost::kKitFaster : 1) : 0;
     };
     // Someone who needs help comes before everything else.
     for (const auto& [id, other] : others_)
@@ -859,6 +1114,30 @@ void Game::find_work(const ui::Input& input, float dt) {
             return;
         }
     }
+    const bool on_foot = !orbit_ && !me_.carries;
+    const auto swap = [&] {  // the next tool
+        const int next = static_cast<int>(tool_) % (outpost::kTools - 1) + 1;
+        say(Prompt::rack, static_cast<float>(next));
+        if (pressed) net_.send(Writer(ToServer::tool).put(static_cast<std::uint8_t>(next)).take());
+    };
+    if (on_foot && std::hypot(me_.at.x - outpost::kRack.x, me_.at.z - outpost::kRack.z) < outpost::kRackReach) return swap();
+    for (const auto& f : outside_.finds)
+        if (on_foot && f.kind != outpost::Find::rift && away(f.at) < outpost::kPick) {
+            say(Prompt::pick, static_cast<float>(f.kind));
+            if (pressed) net_.send(Writer(ToServer::pick).put(static_cast<std::uint8_t>(f.number)).take());
+            return;
+        }
+    if (on_foot && world::far_side(me_.at.x, me_.at.z))
+        for (int i = 0; i < outpost::kFarCount; ++i) {
+            const auto& t = outpost::kFar[i];
+            const auto at = outpost::at(t);
+            if (std::hypot(me_.at.x - at.x, me_.at.z - at.z) > outpost::kFarUse) continue;
+            const bool on = outside_.far[static_cast<std::size_t>(i)], lacks = t.kind == outpost::FarKind::dish && !on && !outside_.far[0];
+            if (on && t.kind == outpost::FarKind::power) continue;
+            say(Prompt::far, static_cast<float>(static_cast<int>(t.kind) + 8 * on + 16 * lacks));
+            if (pressed && !(on && t.kind == outpost::FarKind::dish)) net_.send(Writer(ToServer::use_far).put(static_cast<std::uint8_t>(i)).take());
+            return;
+        }
     const Task* task = nullptr;
     int item = 0;
     float best = kReach;
@@ -924,7 +1203,9 @@ void Game::find_work(const ui::Input& input, float dt) {
         const bool taken = rovers_[rover].seats[0];
         say(station::is_rocket(rover) ? Prompt::board : taken ? Prompt::ride : Prompt::drive, taken);
         if (pressed) net_.send(Writer(ToServer::enter).put(static_cast<std::uint8_t>(rover)).take());
+        return;
     }
+    if (prompt_ == Prompt::none && on_foot && outside_.in_room(me_.at)) swap();
 }
 
 // ---- everyone else ----
@@ -1030,6 +1311,8 @@ void Game::place_camera(const ui::Input& input, float dt) {
     }
     const Vec3 ahead{-std::sin(look_yaw_) * std::cos(look_pitch_), std::sin(look_pitch_), -std::cos(look_yaw_) * std::cos(look_pitch_)};
     const Vec3 right{std::cos(look_yaw_), 0, -std::sin(look_yaw_)};
+    const float shakes = orbit_ || cave_ ? 0 : outside_.shake * motion_ * 0.11f, when = static_cast<float>(std::fmod(now_, 100.0));
+    const Vec3 jolt = (right * std::sin(when * 41) + Vec3{0, std::sin(when * 53 + 1), 0}) * shakes;
     if (in_rocket()) {
         const Rocket& r = ride->rocket;
         me_.headless = me_.armless = false;
@@ -1051,7 +1334,7 @@ void Game::place_camera(const ui::Input& input, float dt) {
         roll_ = mix(roll_, ride || orbit_ ? 0 : input.right * -0.012f, ease(6, dt));
         const float walks = ride ? 0 : std::min(me_.moving, 1.5f) * motion_ / zoomed_, fallen = ride ? 0 : me_.fallen;
         const Vec3 eye = ride ? me_.at + rotate(me_.seat, {0, 0.8f, -0.05f}) : Vec3{me_.at.x, pivot_.y + mix(kEyeHeight, orbit_ ? 1.2f : 0.45f, fallen) - 1.55f + dip_ * motion_ - std::abs(std::cos(me_.phase)) * 0.03f * walks, me_.at.z} + Vec3{-std::sin(look_yaw_), 0, -std::cos(look_yaw_)} * (0.12f + 0.2f * world::smooth(0.3f, 1.2f, -look_pitch_)) + right * (std::sin(me_.phase) * 0.018f * walks);
-        renderer_.begin(eye, ahead, focal_ * zoomed_, (roll_ + std::sin(me_.phase) * 0.004f * walks) * motion_ + fallen * 0.5f);
+        renderer_.begin(eye + jolt * 0.6f, ahead, focal_ * zoomed_, std::sin(when * 37) * shakes * 0.25f + (roll_ + std::sin(me_.phase) * 0.004f * walks) * motion_ + fallen * 0.5f);
         return;
     }
     const Vec3 shoulder = pivot_ + right * (ride ? 0.0f : mix(0.6f, 0.95f, me_.aimed));
@@ -1073,7 +1356,7 @@ void Game::place_camera(const ui::Input& input, float dt) {
     } else {
         eye.y = std::max(eye.y, world::height(eye.x, eye.z) + 0.25f);
     }
-    renderer_.begin(eye, ahead, 1.55f * zoomed_);
+    renderer_.begin(eye + jolt, ahead, 1.55f * zoomed_);
 }
 
 // ---- drawing ----
@@ -1290,7 +1573,22 @@ void Game::report() {
             if (const auto& thing = station::kThings[i]; !(thing.use == station::Use::bell && thing.which != 2) && !(thing.use == station::Use::plant && thing.which % 2))
                 if (const Vec3 at = space::vec(station::at(thing.at)); length(at - me_.at) < 9) label(ui::Kind::thing, (1 + static_cast<int>(thing.use)) * 32 + i, at + Vec3{0, 0.5f, 0});
     for (const auto& p : pings_) label(ui::Kind::ping, p.id, p.at + Vec3{0, 2, 0});
+    const bool far = world::far_side(me_.at.x, me_.at.z);
+    if (in_rocket() && !far) label(ui::Kind::far, 0, over(world::kFarX, world::kFarZ, 12));
+    for (int i = 0; far && i < outpost::kFarCount; ++i) {
+        const auto at = outpost::at(outpost::kFar[i]);
+        label(ui::Kind::far, static_cast<int>(outpost::kFar[i].kind) * 32 + i * 2 + (outside_.far[static_cast<std::size_t>(i)] ? 1 : 0), over(at.x, at.z, outpost::kFar[i].kind == outpost::FarKind::dish ? 9 : 3.4f));
     }
+    if (!orbit_) {
+        for (const auto& f : outside_.finds)
+            if (f.kind == outpost::Find::rift || length(f.at - me_.at) < 250) label(ui::Kind::find, static_cast<int>(f.kind) * 256 + f.number, f.at + Vec3{0, 1.2f, 0});
+        if (std::hypot(me_.at.x - outpost::kRack.x, me_.at.z - outpost::kRack.z) < 40) label(ui::Kind::rack, 0, over(outpost::kRack.x, outpost::kRack.z, 2.3f));
+        if (const int gate = outside_.next_gate(me_id_); gate >= 0) label(ui::Kind::gate, gate + 1, over(outpost::kGates[gate].x, outpost::kGates[gate].z, 5));
+        else if (!up && outside_.race != outpost::Stage::on) label(ui::Kind::gate, 0, over(outpost::kGates[0].x, outpost::kGates[0].z, 5));
+    }
+    }
+    for (std::size_t i = 0; i < outside_.marks.size(); ++i)
+        if (const auto& m = outside_.marks[i]; (m.at.y < cave::kTop) == cave_ && !orbit_) label(ui::Kind::scan, static_cast<int>(m.what) * 64 + static_cast<int>(i), m.at + Vec3{0, 1.4f, 0});
 
     auto* ride = mine();
     ui::Frame f{};
@@ -1310,6 +1608,7 @@ void Game::report() {
     if (in_rocket()) f.jet = ride->rocket.burn > 0.1f || ride->rocket.puffing > 0.3f;
     f.steps = static_cast<float>(me_.steps), f.effort = std::min(1.0f, me_.speed / 6) + (oxygen_ < 0.12f ? 1 : 0);
     f.first = own_eyes() ? hands_.wrist > 0.3f ? 2.0f : 1.0f : 0.0f, f.sighted = sighted_ > 0.5f, f.range = range_, f.power = power_;
+    f.wait = static_cast<float>(std::max(0.0, tool_ready_[static_cast<std::size_t>(tool_)] - now_)), f.building = static_cast<float>(building_);
     f.connected = me_id_ != 0, f.labels = static_cast<float>(labels_.size());
     ui::show(f, labels_.data());
 }
@@ -1337,6 +1636,7 @@ void Game::frame() {
     if (!shown_) {
         // Everything near the base first, so that the menu opens on a finished picture.
         terrain_->update({35, 8, 40}, 2);
+        terrain_->follow_sun(outside_.time(now_));
         ui::loading(terrain_->loaded());
         if (!terrain_->ready()) return;
         shown_ = true;
@@ -1358,6 +1658,8 @@ void Game::frame() {
         me_.lamp = lamp_, me_.waving = waving_ > 0, me_.pitch = look_pitch_;
         find_work(input, dt);
         me_.working = work_task_ != 0, me_.orbit = orbit_, me_.down = down_;
+        plan(input);
+        if ((pressed & ui::tool) && me_id_) use_tool();
         if ((pressed & ui::sos) && me_id_) net_.send(Writer(ToServer::sos).take());
         // A stall must not turn into slow motion, so make up for up to a quarter of a second.
         int parts = std::clamp(static_cast<int>(std::ceil(std::min(real, 0.25f) / 0.02f)), 1, 13);
@@ -1379,6 +1681,7 @@ void Game::frame() {
     const int steps = me_.steps;
     const auto time = static_cast<float>(std::fmod(now_, 1000.0));
     me_.step(dt, time);
+    renderer_.set_sun([&] { const auto sun = world::sun(outside_.time(now_)); return Vec3{sun.x, sun.y, sun.z}; }());
     place_camera(input, dt);
     if (joined_ && placed_ && me_id_) shoot(input, dt);
     me_.aiming = aiming_ > 0 || sighted_ > 0.5f;
@@ -1408,13 +1711,30 @@ void Game::frame() {
     Vec3 above = renderer_.eye();
     if (below) above.y = world::height(above.x, above.z) + 2;  // so that the surface is there when the lift comes up
     terrain_->update(above, quality_ == 0 ? 1.0f : quality_ == 1 || light_ ? 1.5f : quality_ == 2 ? 2.1f : 2.6f);
+    terrain_->follow_sun(outside_.time(now_));
     cavern_.step(dt);
+    if (const float far = outside_.step(renderer_, me_.at, now_, dt); far >= 0 && far < 400 && !cave_ && !orbit_) tell("strike", ",\"far\":" + number(far));
     if (below) {
         cavern_.draw(renderer_, time);
     } else {
         scenery_.draw(renderer_, renderer_.eye(), light_ ? std::min(quality_, 1) : quality_);
         space::draw(renderer_, time);
         Cavern::draw_heads(renderer_);
+        outside_.draw(renderer_, now_, outside_.next_gate(me_id_), my_rover_ && !in_rocket());
+        if (building_) {
+            Outside::draw_part(renderer_, planned_, time);
+            renderer_.add(model::ring, move(planned_.at + Vec3{0, 0.35f, 0}) * scale(outpost::part(planned_.kind).radius), may_build_ ? Vec3{0.3f, 1, 0.5f} : Vec3{1, 0.2f, 0.1f}, 3);
+        }
+    }
+    for (const auto& rope : outside_.ropes) {
+        const auto it = others_.find(rope.who);
+        const bool own = rope.who == me_id_;
+        if ((!own && it == others_.end()) || (own && !hooked_)) continue;
+        const Vec3 from = (own ? me_.at : it->second.person.at) + Vec3{0, 1.1f, 0}, way = rope.to - from;
+        const float long_ = length(way);
+        if (long_ < 0.5f || long_ > 80) continue;
+        renderer_.add(model::bolt, move(from) * turn(upright(way * (1 / long_))) * scale(Vec3{0.014f, long_, 0.014f}), {0.9f, 0.9f, 0.85f}, 0.25f);
+        renderer_.add(model::hook, move(rope.to) * turn(upright(way * (1 / long_))) * turn_x(kPi / 2) * scale(1.4f));
     }
     if (cave_ && now_ - seen_ > 0.25) {
         seen_ = now_;
@@ -1484,6 +1804,8 @@ EMSCRIPTEN_KEEPALIVE char* moon_speech() { return speech; }
 EMSCRIPTEN_KEEPALIVE void moon_talk() { game->talk(speech); }
 EMSCRIPTEN_KEEPALIVE void moon_radio(int flags, unsigned talk_to, unsigned hear) { game->set_radio(flags, talk_to, hear); }
 EMSCRIPTEN_KEEPALIVE void moon_point(float x, float z) { game->point_at(x, z); }
+EMSCRIPTEN_KEEPALIVE void moon_build(int part) { game->build(part); }
+EMSCRIPTEN_KEEPALIVE void moon_take_down() { game->take_down(); }
 EMSCRIPTEN_KEEPALIVE void moon_quality(int level) { game->set_quality(level); }
 // One byte for each cell of the tunnels, row by row from the north-west: 1 where someone in touch has been.
 EMSCRIPTEN_KEEPALIVE const std::uint8_t* moon_chart() { return game->chart(); }

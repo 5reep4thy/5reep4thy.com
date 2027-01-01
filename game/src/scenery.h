@@ -16,6 +16,8 @@ class Scenery {
 public:
     Scenery();
     void set_level(int level);  // the base grows with it
+    // What players built: where it is solid, and where no rocks lie any more (y is how far around).
+    void set_built(std::vector<Solid> solids, std::vector<Vec3> clear) { built_ = std::move(solids), clear_ = std::move(clear); }
     void draw(Renderer& renderer, Vec3 around, int quality);
 
     // Pushes a round thing out of whatever it is in. True if it touched something.
@@ -53,4 +55,7 @@ private:
     std::vector<Part> parts_;
     std::vector<std::pair<Solid, int>> solids_;  // with the level they appear at
     int level_ = 1;
+    std::vector<Solid> built_;
+    std::vector<Vec3> clear_;
+    bool cleared(const Rock& rock) const;
 };

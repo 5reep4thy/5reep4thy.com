@@ -14,7 +14,33 @@ namespace world {
 inline constexpr float kRadius = 3000;       // how far out people can walk
 inline constexpr float kBaseRadius = 60;     // the levelled ground around the base
 inline constexpr float kGravity = 1.62f;
-inline constexpr float kSunElevation = 0.36f, kSunAzimuth = 0.42f;  // radians
+
+// The sun goes round once in this many seconds, and is down for the last part of them.
+inline constexpr float kDay = 40 * 60, kDaylight = 0.66f;
+struct Sun {
+    float x, y, z;
+};
+// Towards the sun, at a time of day from 0, sunrise, to 1. It never gets high.
+inline Sun sun(float time) {
+    const float angle = 3.14159265f * (time < kDaylight ? time / kDaylight : 1 + (time - kDaylight) / (1 - kDaylight));
+    const float c = std::cos(angle), s = std::sin(angle);
+    constexpr float ex = 0.913f, ez = 0.408f, up = 0.62f, lean = 0.7846f;  // where it rises, and how far over its way leans
+    return {c * ex - s * lean * ez, s * up, c * ez + s * lean * ex};
+}
+
+// The far side, a basin behind the mountains that only rockets get to.
+inline constexpr float kFarX = 3600, kFarZ = -3600, kFarRadius = 330;
+inline constexpr float kFlight = 5600;       // how far out rockets go
+inline bool far_side(float x, float z) { return std::hypot(x, z) > kRadius + 400; }
+// Whether people can walk there.
+inline bool open(float x, float z, float more = 0) { return std::hypot(x, z) <= kRadius + more || std::hypot(x - kFarX, z - kFarZ) <= kFarRadius + more; }
+// Moves someone back to where they can.
+inline void keep_in(float& x, float& z) {
+    if (open(x, z)) return;
+    const bool far = far_side(x, z);
+    const float mx = far ? kFarX : 0, mz = far ? kFarZ : 0, back = (far ? kFarRadius : kRadius) / std::hypot(x - mx, z - mz);
+    x = mx + (x - mx) * back, z = mz + (z - mz) * back;
+}
 
 inline std::uint32_t hash(std::int32_t x, std::int32_t z, std::uint32_t seed) {
     std::uint32_t h = seed * 0x9E3779B1u ^ static_cast<std::uint32_t>(x) * 0x85EBCA77u ^ static_cast<std::uint32_t>(z) * 0xC2B2AE3Du;
@@ -105,7 +131,8 @@ inline Ground ground(float x, float z, float spacing = 0) {
         if (spacing < 4) g.height += noise(tx / 7, tz / 7, 7) * 0.16f;
         add_craters(x, z, spacing, g);
         // The mountains that close off the world.
-        const float wall = smooth(kRadius - 350, kRadius + 900, far) * (1 - smooth(5200, 7600, far));
+        const float basin = std::hypot(x - kFarX, z - kFarZ);
+        const float wall = smooth(kRadius - 350, kRadius + 900, far) * (1 - smooth(5200, 7600, far)) * smooth(kFarRadius - 30, 950, basin);
         if (wall > 0) {
             // Rounded at the crest, as a sharp one would show the grid it is drawn with.
             const auto crest = [](float n) { return 1.08f - std::sqrt(n * n + 0.02f); };
@@ -113,7 +140,7 @@ inline Ground ground(float x, float z, float spacing = 0) {
             const float ridge = crest(noise(wx / 610, wz / 610, 8)), rough = crest(noise(wz / 215, wx / 215, 9));
             g.height += wall * (210 + 300 * ridge * ridge + 110 * rough * ridge + 34 * noise(wx / 80, wz / 80, 13));
         }
-        g.height *= smooth(kBaseRadius, 330, far);
+        g.height *= smooth(kBaseRadius, 330, far) * (0.35f + 0.65f * smooth(kFarRadius, 950, basin)) * smooth(55, 170, basin);
     }
     if (spacing < 2) g.height += noise(x / 2.3f, z / 2.3f, 10) * 0.03f;
     return g;

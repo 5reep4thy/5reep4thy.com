@@ -50,7 +50,7 @@ export function decode(bytes) {
 
 // Friends and muted people are remembered by the number of their account, as callsigns can change hands.
 const saved = (() => { try { return JSON.parse(localStorage.getItem("moon-radio")) ?? {}; } catch { return {}; } })();
-export const settings = { mic: "hold", to: "all", hear: "all", volume: 0.9, friends: {}, muted: {}, ...saved };
+export const settings = { mic: "hold", to: "all", hear: "all", space: "on", volume: 0.9, friends: {}, muted: {}, ...saved };
 let crew = [], me = 0, sent = "", link = null, changed = () => {};
 
 export function setUp(options) { ({ link, changed } = options); }
@@ -153,9 +153,47 @@ function speaker(context) {
   const curve = Float32Array.from({ length: 257 }, (_, i) => Math.tanh((i / 128 - 1) * 2.2) * 0.8);
   const high = new BiquadFilterNode(context, { type: "highpass", frequency: 350 });
   const volume = new GainNode(context, { gain: settings.volume });
-  high.connect(new WaveShaperNode(context, { curve })).connect(new BiquadFilterNode(context, { type: "lowpass", frequency: 3000 }))
-    .connect(volume).connect(new DynamicsCompressorNode(context)).connect(context.destination);
-  return parts = { input: high, volume, people: new Map() };
+  high.connect(new WaveShaperNode(context, { curve })).connect(new BiquadFilterNode(context, { type: "lowpass", frequency: 3000 })).connect(volume);
+  volume.connect(new DynamicsCompressorNode(context)).connect(context.destination);
+  // The crackle of a weak signal: a pop now and then over a hiss.
+  const noise = context.createBuffer(1, rate * 3, rate), data = noise.getChannelData(0);
+  for (let i = 0, pop = 0; i < data.length; i++) {
+    if (Math.random() < 0.0035) pop = 0.4 + Math.random() * 0.6;
+    data[i] = (Math.random() * 2 - 1) * (0.07 + pop);
+    pop *= 0.9;
+  }
+  return parts = { input: high, volume, curve, noise, people: new Map() };
+}
+// Everyone has a voice of their own. Close by it comes straight across, clear and from where they
+// stand. Further off it comes over the radio, which crackles as the signal gets weak.
+function makeVoice(context) {
+  const { curve, noise, volume } = parts;
+  const input = new GainNode(context), near = new GainNode(context, { gain: 0 }), radio = new GainNode(context, { gain: 1 }), crackle = new GainNode(context, { gain: 0 });
+  const shade = new BiquadFilterNode(context, { type: "lowpass", frequency: 3600 }), side = new StereoPannerNode(context);
+  const hiss = new AudioBufferSourceNode(context, { buffer: noise, loop: true });
+  input.connect(shade).connect(near).connect(side);
+  input.connect(new BiquadFilterNode(context, { type: "highpass", frequency: 350 })).connect(new WaveShaperNode(context, { curve }))
+    .connect(new BiquadFilterNode(context, { type: "lowpass", frequency: 3000 })).connect(radio).connect(side);
+  hiss.connect(crackle).connect(side);
+  side.connect(volume);
+  hiss.start(0, Math.random() * 3);
+  return { input, near, radio, crackle, shade, side, next: 0, timer: 0, weak: 0, end() { hiss.stop(); side.disconnect(); } };
+}
+// `where` gives how far someone is, the angle to them (0 ahead, to the right above 0) and how weak
+// their signal is, from 0 to 1; or nothing if they are somewhere else altogether.
+export function place(where) {
+  if (!parts) return;
+  const now = audio().context.currentTime;
+  for (const [id, voice] of parts.people) {
+    const { distance, angle, weak } = (settings.space === "on" && where(id)) || { distance: 1e4, angle: 0, weak: 0 };
+    const close = within(1 - (distance - 8) / 32, 0, 1), to = (param, value) => param.setTargetAtTime(value, now, 0.08);
+    voice.weak = weak * (1 - close);
+    to(voice.near.gain, close * (1.25 - 0.45 * Math.min(1, distance / 30)));
+    to(voice.radio.gain, (1 - close) * (1 - 0.45 * weak));
+    to(voice.crackle.gain, voice.weak * 0.28);
+    to(voice.shade.frequency, 2700 + 900 * Math.cos(angle));  // duller from behind
+    to(voice.side.pan, Math.sin(angle) * (0.3 + 0.55 * close) * Math.min(1, distance / 2));
+  }
 }
 function click(context) {  // as a radio does when someone lets go of the key
   const noise = context.createBuffer(1, rate * 0.05, rate);
@@ -167,21 +205,23 @@ function click(context) {  // as a radio does when someone lets go of the key
 export function receive(id, onlySome, bytes) {
   const { context } = audio();
   if (!context || bytes.length !== size) return;
-  const { input, people } = speaker(context), now = context.currentTime;
-  const person = people.get(id) ?? { next: 0, timer: 0 };
-  people.set(id, person);
+  const { people } = speaker(context), now = context.currentTime;
+  let person = people.get(id);
+  if (!person) people.set(id, person = makeVoice(context));
   // A little late at first, so that pieces that are held up on the way still come in time.
   if (person.next < now + 0.01) person.next = now + 0.14;
-  if (person.next < now + 0.7) {
+  if (person.next < now + 0.7 && Math.random() < person.weak * 0.18) {
+    person.next += samples / rate;  // lost in the crackle
+  } else if (person.next < now + 0.7) {
     const buffer = context.createBuffer(1, samples, rate);
     buffer.copyToChannel(decode(bytes), 0);
     const source = new AudioBufferSourceNode(context, { buffer });
-    source.connect(input);
+    source.connect(person.input);
     source.start(person.next);
     person.next += samples / rate;
   }
   clearTimeout(person.timer);
-  person.timer = setTimeout(() => { speaking.delete(id); people.delete(id); click(context); changed(); }, (person.next - now) * 1000 + 120);
+  person.timer = setTimeout(() => { speaking.delete(id); people.delete(id); person.end(); click(context); changed(); }, (person.next - now) * 1000 + 120);
   if (speaking.get(id) === onlySome) return;
   speaking.set(id, onlySome);
   changed();

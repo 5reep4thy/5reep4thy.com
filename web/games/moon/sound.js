@@ -66,6 +66,18 @@ export function zap(loud) {
   tone.stop(at + 0.16);
 }
 
+// Something heavy, felt through the ground rather than heard.
+export function blast(loud, seconds) {
+  if (!context || loud < 0.02) return;
+  const at = context.currentTime, rumble = new AudioBufferSourceNode(context, { buffer: parts.noise, loop: true });
+  const low = new BiquadFilterNode(context, { type: "lowpass", frequency: 160 }), gain = new GainNode(context, { gain: loud * 1.6 });
+  rumble.connect(low).connect(gain).connect(master);
+  low.frequency.exponentialRampToValueAtTime(40, at + seconds);
+  gain.gain.exponentialRampToValueAtTime(0.0005, at + seconds);
+  rumble.start(at, Math.random());
+  rumble.stop(at + seconds);
+}
+
 // Notes of the radio, such as [[660, 0], [880, 0.09]]: frequency and when.
 export function play(notes, loud = 0.09) {
   if (!context) return;

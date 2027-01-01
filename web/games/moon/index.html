@@ -38,7 +38,8 @@
           <dt>Arrows up</dt><dd>Jump. Hold for the jetpack, or to rise</dd>
           <dt>Yellow button</dt><dd>Appears when there is something to do. Hold or tap it as it says</dd>
           <dt>Microphone</dt><dd>Hold to talk to the crew</dd>
-          <dt>Three dots</dt><dd>Crew and radio, records, SOS, point, first person, wrist computer, lamp and wave</dd>
+          <dt>Tool button</dt><dd>Use the tool you carry</dd>
+          <dt>Three dots</dt><dd>Crew and radio, records, build, SOS, point, first person, wrist computer, lamp and wave</dd>
           <dt>Small map</dt><dd>Tap for the large one</dd>
         </dl>
         <dl id="keys">
@@ -53,6 +54,8 @@
           <dt>V</dt><dd>Change between first and third person. In a rocket, the docking camera</dd>
           <dt>Right click, Z</dt><dd>Hold to aim closer. The wheel enlarges further, and the distance shows</dd>
           <dt>B</dt><dd>In first person, look at the computer on your wrist</dd>
+          <dt>H</dt><dd>Use the tool you carry</dd>
+          <dt>N</dt><dd>Build something near the base</dd>
           <dt>F, G</dt><dd>Lamp, wave</dd>
           <dt>C</dt><dd>Hold to talk to the crew</dd>
           <dt>Tab</dt><dd>Crew and radio: who hears you, and whom you hear</dd>
@@ -69,6 +72,10 @@
         <p>The rockets to the left of the landing pad go to the space station. <span class="keyboard">Hold W to climb, then fly where you look: S brakes, A and D slide, Space and Shift go up and down. V shows the docking camera.</span><span class="touch-only">Push the stick up to climb, then fly where you look. The arrows go up and down, and the eye shows the docking camera.</span> To dock, line up with a green ring, face it straight on and touch it at less than 2 m/s. <span class="keyboard">Hold Shift near the ground to land.</span><span class="touch-only">Hold the down arrows near the ground to land.</span></p>
         <p>The way into the station is at the back of its hangar. Float through the garden, the laboratory, the quarters, the observatory, the ball court and the command deck, and try whatever has a name on it.</p>
         <p>A lift south-east of the base goes down into the tunnels. It is dark there, so switch on your torch <span class="keyboard">with F</span>. There is no map: your chart shows only where you, or crewmates in touch with you, have been. The radio reaches about 40 m, and further over crewmates or posts that are switched on. Go together: the short way has a door that one person holds open for another.</p>
+        <p>The sun goes down for about 14 minutes in every 40. At night you need your lamp, and aliens come sooner. Now and then something happens to everyone at once: a meteor shower, a solar flare that silences the radio, or a moonquake.</p>
+        <p>The rack outside the base has three tools: a scanner, a grappling hook and a repair kit. You carry one, so agree who takes which. The crew's points also fill a stock, for building rooms, lights, turrets and antennas near the base.</p>
+        <p>An old base lies on the far side of the Moon. Only a rocket gets there, and the radio does not reach home until you start its reactor and turn its three dishes.</p>
+        <p>Rovers race on the course south-east of the base. The ball court on the station has matches.</p>
       </details>
     </div>
   </main>
@@ -78,7 +85,16 @@
     <div id="hurt" aria-hidden="true"></div>
     <div id="cross" aria-hidden="true"></div>
     <p id="range" aria-hidden="true" hidden></p>
-    <section id="clock" aria-label="Shift"><time>15:00</time><span></span></section>
+    <div id="top">
+      <section id="clock" aria-label="Shift"><time>15:00</time><span></span><span id="hour"></span></section>
+      <p id="signal" hidden><b></b> <span></span></p>
+      <section id="event" class="panel" role="status" hidden><strong></strong><p></p></section>
+      <section id="race" class="panel" aria-label="Race" hidden><strong></strong><ol></ol></section>
+      <section id="match" class="panel" aria-label="Match" hidden><strong></strong><p></p></section>
+      <section id="building" class="panel" aria-label="Building" hidden><strong></strong><p></p></section>
+      <section id="training" class="panel" aria-label="Training walk" hidden><strong></strong><p></p><progress max="1" value="0" aria-label="Progress"></progress><button type="button"><kbd>Y</kbd> Skip this</button></section>
+      <div id="notices" role="status"></div>
+    </div>
     <section id="flight" aria-label="Rocket" hidden>
       <dl><dt>Altitude</dt><dd id="altitude"></dd></dl>
       <dl id="docking"><dt>To the port</dt><dd id="dock-distance"></dd><dt>Closing</dt><dd id="dock-speed"></dd><dt>Off centre</dt><dd id="dock-side"></dd><dt>Angle</dt><dd id="dock-angle"></dd></dl>
@@ -96,8 +112,6 @@
 
     <section id="crew" aria-label="Crew"><ul></ul></section>
 
-    <div id="notices" role="status"></div>
-
     <p id="click" hidden>Click to look around</p>
 
     <div id="prompt" hidden><kbd>E</kbd><span></span><progress max="1" value="0" aria-label="Progress"></progress></div>
@@ -106,6 +120,7 @@
       <div class="gauge" id="health"><span>Health</span><meter min="0" max="1" low="0.35" value="1"></meter></div>
       <div class="gauge" id="oxygen"><span>Oxygen</span><meter min="0" max="1" low="0.25" value="1"></meter></div>
       <div class="gauge" id="fuel"><span>Jetpack</span><meter min="0" max="1" low="0.2" value="1"></meter></div>
+      <p id="tool"></p>
       <p id="speed"></p>
     </section>
 
@@ -114,7 +129,6 @@
       <form hidden><input name="text" maxlength="160" autocomplete="off" aria-label="Message to the crew" placeholder="Message the crew"></form>
     </section>
 
-    <p id="signal" hidden><b></b> <span></span></p>
     <canvas id="mini" width="200" height="200" aria-hidden="true"></canvas>
 
     <div id="touch" hidden>
@@ -124,6 +138,7 @@
       <button type="button" class="fire" data-hold="16" data-modes="0 2 5" aria-label="Fire"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="full" d="M14.5 3.5c3-1.2 5-1 6-0 1 1 1.200 3 0 6l-9 9-6-6zM4.300 13.700l6 6-1.800 1.800-6-6z"/></svg></button>
       <button type="button" class="fire left" data-hold="16" data-modes="0 2 5" aria-label="Fire"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="full" d="M14.5 3.5c3-1.2 5-1 6-0 1 1 1.200 3 0 6l-9 9-6-6zM4.300 13.700l6 6-1.800 1.800-6-6z"/></svg></button>
       <button type="button" class="aim" data-hold="32" data-modes="0 2 5" aria-label="Aim closer"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6.5"/><path d="M12 2v6M12 16v6M2 12h6M16 12h6"/></svg></button>
+      <button type="button" class="tool" data-press="128" data-modes="0 1 5 6" aria-label="Use your tool">Tool</button>
       <button type="button" class="jump" data-hold="2" data-modes="0 6" aria-label="Jump, hold for the jetpack"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l7-7 7 7M5 19l7-7 7 7"/></svg></button>
       <button type="button" class="jump" data-hold="2" data-modes="3 5" aria-label="Up"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l7-7 7 7M5 19l7-7 7 7"/></svg></button>
       <button type="button" class="low" data-hold="1" data-modes="3 5" aria-label="Down"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5l7 7 7-7M5 12l7 7 7-7"/></svg></button>
@@ -135,6 +150,7 @@
       <div id="more" hidden>
         <button type="button" data-do="people">Crew</button>
         <button type="button" data-do="records">Records</button>
+        <button type="button" data-do="build">Build</button>
         <button type="button" data-press="32">SOS</button>
         <button type="button" data-press="16">Point</button>
         <button type="button" data-press="4">View</button>
@@ -160,9 +176,18 @@
       <thead><tr><th scope="col">Place</th><th scope="col">Callsign</th><th scope="col">Score</th><th scope="col">Tasks</th><th scope="col">Landmarks</th><th scope="col">Achievements</th></tr></thead>
       <tbody></tbody>
     </table>
+    <section id="races"><h2>Fastest around the race course</h2><ol></ol></section>
     <h2>Your achievements <small id="medal-count"></small></h2>
     <ul id="medals"></ul>
     <p class="actions"><button type="button" class="primary" data-close>Close</button></p>
+  </dialog>
+
+  <dialog id="build" aria-labelledby="build-title">
+    <h2 id="build-title">Build</h2>
+    <p>The crew's stock is <strong id="stock"></strong>. Every point anyone earns adds to it.</p>
+    <div id="parts"></div>
+    <p class="hint"><span id="built"></span> Build near the base. What you build stays for everyone. Only you can take it down, which gives half of it back.</p>
+    <p class="actions"><button type="button" class="secondary" id="take-down">Take down the nearest of yours</button> <button type="button" class="primary" data-close>Close</button></p>
   </dialog>
 
   <dialog id="people" aria-labelledby="people-title" tabindex="-1">
@@ -172,6 +197,7 @@
       <label>Microphone <select name="mic"><option value="hold">Hold to talk</option><option value="open">Open, when you speak</option><option value="off">Off</option></select></label>
       <label>Talk to <select name="to"><option value="all">Everyone</option><option value="friends">Only friends</option></select></label>
       <label>Listen to <select name="hear"><option value="all">Everyone</option><option value="friends">Only friends</option></select></label>
+      <label>Voices <select name="space"><option value="on">From where people are</option><option value="off">All over the radio</option></select></label>
       <label>Radio volume <input type="range" name="volume" min="0" max="1.5" step="0.05"></label>
     </form>
     <ul></ul>
@@ -191,7 +217,7 @@
     </div>
     <label>Mouse speed <input type="range" id="sensitivity" min="0.3" max="2.5" step="0.1" value="1"></label>
     <label>Sound <input type="range" id="volume" min="0" max="1" step="0.05" value="0.6"></label>
-    <p class="actions"><button type="button" class="secondary" data-open="people">Crew and radio</button> <button type="button" class="secondary" data-open="records">Leaderboard</button></p>
+    <p class="actions"><button type="button" class="secondary" data-open="people">Crew and radio</button> <button type="button" class="secondary" data-open="records">Leaderboard</button> <button type="button" class="secondary" id="train">Training walk</button></p>
     <p class="actions"><button type="button" class="primary" data-close>Continue</button> <a class="secondary" href="/games/">Leave</a></p>
   </dialog>
 </body>

@@ -221,6 +221,7 @@ namespace model {
 namespace {
 
 constexpr Paint kSuit{0.93f, 0.93f, 0.91f, 0, 0.75f}, kGrey{0.55f, 0.57f, 0.6f, 0, 0.6f}, kDark{0.16f, 0.17f, 0.2f, 0, 0.5f};
+constexpr Paint kOrange{1, 0.45f, 0.12f, 0, 0.5f};
 constexpr Paint kStripe{1, 1, 1, 0, 0.6f, 0, true}, kSteel{0.82f, 0.83f, 0.85f, 0.9f, 0.32f}, kGold{1.0f, 0.78f, 0.36f, 1, 0.16f};
 constexpr Paint kWhite{0.92f, 0.92f, 0.93f, 0, 0.45f}, kCell{0.07f, 0.1f, 0.3f, 0.5f, 0.14f}, kFoil{0.98f, 0.72f, 0.3f, 1, 0.34f};
 constexpr Paint kWarm{1, 0.82f, 0.5f, 0, 0.4f, 0.55f}, kBlue{0.45f, 0.8f, 1, 0, 0.4f, 0.8f}, kRed{1, 0.3f, 0.2f, 0, 0.4f, 0.9f};
@@ -841,8 +842,8 @@ Shape build(Id id) {
         case solar:
             s.with(kSteel).put({}).beam(spot(0, 0, 0), spot(0, 2.4f, 0), 0.09f);
             s.with(kGrey).put({}).tube(0.55f, 0.4f, 0.2f, 16);
-            // Turned to face the sun, which hardly moves here.
-            solar_wing(s, move(spot(0, 2.6f, 0)) * turn_y(-world::kSunAzimuth) * turn_z(-(kPi / 2 - world::kSunElevation)), 5, 9, 0.6f);
+            // Turned to where the sun stands at noon.
+            solar_wing(s, move(spot(0, 2.6f, 0)) * turn_y(-1.98f) * turn_z(-0.9f), 5, 9, 0.6f);
             break;
         case greenhouse: greenhouse_shape(s); break;
         case tower:
@@ -1184,6 +1185,61 @@ Shape build(Id id) {
             for (int i = 0; i < 6; ++i) s.put(move(spot(3.2f * std::cos(static_cast<float>(i) * kPi / 3), 2.8f, 3.2f * std::sin(static_cast<float>(i) * kPi / 3)))).ball(spot(0.07f, 0.07f, 0.07f), 8);
             break;
         case giant: s.with(kRock).put(move(spot(0, 6, 0)) * scale(spot(12, 13, 10))).stone(77, 5, 0.42f); break;
+        case shelter:  // open all round, and lit from the roof
+            s.with(kGrey).put(move(spot(0, -1.6f, 0))).tube(5.3f, 4.8f, 1.7f, 40);
+            s.with({0.3f, 0.31f, 0.34f, 0, 0.8f}).put(move(spot(0, 0.1f, 0))).tube(4.5f, 4.5f, 0.02f, 40);
+            for (int i = 0; i < 6; ++i) {
+                const float a = -kPi / 2 + kPi / 6 + static_cast<float>(i) * kPi / 3;
+                const auto on = [&](int k) { const float b = static_cast<float>(k) * kPi / 16; return spot(4.7f * std::cos(b) * std::cos(a), 0.1f + 4.0f * std::sin(b), 4.7f * std::cos(b) * std::sin(a)); };
+                for (int k = 0; k < 8; ++k) s.with(kSteel).put({}).beam(on(k), on(k + 1), 0.1f, 8);
+                s.with(kGrey).put(move(spot(4.7f * std::cos(a), 0, 4.7f * std::sin(a)))).tube(0.35f, 0.22f, 0.5f, 12);
+            }
+            s.with(kWhite).put(move(spot(0, 4.35f, 0)) * turn_x(kPi)).dish(3.7f, 1.35f, 40);
+            s.with(kStripe).put(move(spot(0, 3.02f, 0))).ring(3.7f, 0.08f, 48, 6);
+            s.with(kWarm).put(move(spot(0, 3.9f, 0))).tube(0.8f, 0.8f, 0.06f, 24);
+            s.with(kGrey).put(move(spot(0, 0.5f, 3.2f))).box(spot(1.6f, 0.4f, 0.45f), 0.06f);
+            s.with(kBlue).put(move(spot(0, 0.95f, 3.1f)) * turn_x(-0.25f)).box(spot(1.2f, 0.03f, 0.25f), 0.01f);
+            break;
+        case turret:
+            legs(s, 4, 0.35f, 0.9f, 1.3f, 0.07f);
+            s.with(kWhite).put(move(spot(0, 0.8f, 0))).tube(0.42f, 0.32f, 0.6f, 20);
+            s.with(kGlow).put(move(spot(0, 1.28f, 0))).tube(0.36f, 0.36f, 0.07f, 20, false);
+            break;
+        case turret_head:  // turns about y, and fires along -z
+            s.with(kWhite).put(move(spot(0, 0.28f, 0.1f))).box(spot(0.34f, 0.26f, 0.5f), 0.1f);
+            s.with(kStripe).put(move(spot(0, 0.28f, 0.25f))).box(spot(0.35f, 0.08f, 0.2f), 0.02f);
+            for (const float side : {-0.16f, 0.16f}) {
+                s.with(kDark).put(move(spot(side, 0.28f, -0.3f)) * turn_x(-kPi / 2)).tube(0.07f, 0.055f, 0.85f, 12);
+                s.with(kGlow).put(move(spot(side, 0.28f, -1.12f))).ball(spot(0.045f, 0.045f, 0.045f), 8);
+            }
+            break;
+        case rack:  // along x, with the three tools on it
+            for (const float side : {-1.1f, 1.1f}) s.with(kSteel).put({}).beam(spot(side, 0, 0), spot(side, 1.9f, 0), 0.05f);
+            for (const float y : {0.7f, 1.5f}) s.put({}).beam(spot(-1.1f, y, 0), spot(1.1f, y, 0), 0.03f);
+            s.with(kWhite).put(move(spot(0, 1.95f, 0))).box(spot(1.25f, 0.06f, 0.3f), 0.03f);
+            s.with(kWarm).put(move(spot(0, 1.87f, 0))).box(spot(1.0f, 0.02f, 0.08f), 0.01f);
+            s.with(kDark).put(move(spot(-0.7f, 1.3f, 0.06f))).box(spot(0.16f, 0.22f, 0.05f), 0.02f);
+            s.with(kBlue).put(move(spot(-0.7f, 1.34f, 0.12f))).box(spot(0.12f, 0.13f, 0.005f), 0.002f);
+            s.with(kSteel).put(move(spot(0, 1.25f, 0.08f)) * turn_x(kPi / 2)).ring(0.2f, 0.035f, 20, 8);
+            s.with(kStripe).put(move(spot(0, 0.95f, 0.08f))).box(spot(0.07f, 0.16f, 0.05f), 0.02f);
+            s.with(kOrange).put(move(spot(0.7f, 1.2f, 0.08f))).box(spot(0.24f, 0.17f, 0.1f), 0.03f);
+            s.with(kWhite).put(move(spot(0.7f, 1.2f, 0.19f))).box(spot(0.03f, 0.1f, 0.005f), 0.002f);
+            s.put(move(spot(0.7f, 1.2f, 0.19f))).box(spot(0.1f, 0.03f, 0.005f), 0.002f);
+            break;
+        case rift:  // a crack that glows from below, with what it threw up around it
+            for (int i = -6; i <= 6; ++i) {
+                const float z = static_cast<float>(i) * 0.9f, r = world::unit(world::hash(i, 1, 77)) - 0.5f, wide = 0.55f * (1 - std::abs(static_cast<float>(i)) / 7.5f);
+                s.with({1, 0.5f, 0.2f, 0, 0.5f, 0.55f, true}).put(move(spot(r * 1.1f, 0.06f, z)) * turn_y(r * 0.9f)).box(spot(wide, 0.05f, 0.65f), 0.02f);
+                for (const float side : {-1.0f, 1.0f}) {
+                    const float q = world::unit(world::hash(i, side > 0 ? 2 : 3, 77));
+                    s.with(kRock).put(move(spot(r * 1.1f + side * (wide + 0.5f), 0.05f, z)) * turn_z(side * -0.5f) * scale(spot(0.5f + 0.3f * q, 0.35f + 0.5f * q, 0.6f))).stone(300 + static_cast<unsigned>(i * 2 + 20 + (side > 0)), 2, 0.5f);
+                }
+            }
+            break;
+        case hook:  // flies along -z
+            s.with(kSteel).put(turn_x(kPi / 2)).tube(0.05f, 0.03f, 0.3f, 10);
+            for (int i = 0; i < 3; ++i) s.with(kDark).put(turn_z(static_cast<float>(i) * 2 * kPi / 3)).beam(spot(0, 0, -0.1f), spot(0, 0.2f, 0.12f), 0.025f, 6);
+            break;
         case count: break;
     }
     return s;

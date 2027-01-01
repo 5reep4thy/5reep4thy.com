@@ -11,9 +11,9 @@ precision highp float; precision highp int; precision highp sampler2DArrayShadow
 // long ones of hills from a map of how high the shadow reaches at each place.
 // REAL is defined for the realistic picture: soft shadows, dust and cloth seen from close up.
 inline constexpr const char* kLight = R"(
-uniform vec3 sun, camera, earth; uniform float day;  // 0 underground
+uniform vec3 sun, camera, earth; uniform float day, sunny;  // the light all round, 0 underground; how much the sun shines
 uniform mat4 cascade[3]; uniform vec3 cascadeEnd, cascadeTexel;
-uniform sampler2DArrayShadow shadows; uniform sampler2D farShadow; uniform float worldSize;
+uniform sampler2DArrayShadow shadows; uniform sampler2D farShadow, farNext; uniform float worldSize, farMix;
 uniform int lamps; uniform vec3 lampAt[6], lampTo[6], lampColor[6]; uniform vec2 lampShape[6];
 uniform float held;  // for what is in the player's hands, which their own body must not shade
 #ifdef REAL
@@ -21,10 +21,11 @@ uniform highp sampler2DArray shadowDepth; uniform vec3 cascadeDeep;
 #endif
 float hash2(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 float sunlight(vec3 at, vec3 normal) {
-  if (day < 0.5) return 0.0;
+  if (sunny <= 0.0) return 0.0;
   vec3 world = at + camera;
-  float reach = texture(farShadow, world.xz / worldSize + 0.5).r;
-  float light = smoothstep(-1.6, 1.2, world.y - reach);
+  vec2 uv = world.xz / worldSize + 0.5;
+  float reach = mix(texture(farShadow, uv).r, texture(farNext, uv).r, farMix);
+  float light = smoothstep(-1.6, 1.2, world.y - reach) * sunny;
   float d = length(at);
   if (light <= 0.0 || d >= cascadeEnd.z) return light;
   int c = d < cascadeEnd.x ? 0 : d < cascadeEnd.y ? 1 : 2;

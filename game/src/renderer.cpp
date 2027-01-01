@@ -99,7 +99,6 @@ Renderer::Renderer(bool light) : light_(light), shadow_size_(0), track_size_(lig
     hdr_ = emscripten_webgl_enable_extension(context, "EXT_color_buffer_float") || emscripten_webgl_enable_extension(context, "EXT_color_buffer_half_float");
     const bool sharp = emscripten_webgl_enable_extension(context, "EXT_texture_filter_anisotropic");
 
-    sun_ = {std::cos(world::kSunElevation) * std::cos(world::kSunAzimuth), std::sin(world::kSunElevation), std::cos(world::kSunElevation) * std::sin(world::kSunAzimuth)};
     earth_ = normalize({-0.42f, 0.42f, -0.8f});
 
     ground_[0] = Program(shaders::kTerrainVertex, with_light(shaders::kTerrainFragment).c_str());
@@ -288,6 +287,12 @@ void Renderer::resize() {
 }
 
 bool Renderer::underground() const { return eye_.y < cave::kTop; }
+// The far side never sees the Earth.
+Vec3 Renderer::earth() const { return eye_.x > 2500 && eye_.z < -2500 && eye_.y < 900 ? Vec3{0, -1, 0} : earth_; }
+// From high up one still sees the sun after it has set on the ground.
+float Renderer::sunny() const { return underground() ? 0 : world::smooth(-0.004f, 0.05f, sun_.y + 0.3f * world::smooth(700, 1300, eye_.y)); }
+// At night there is the Earth.
+float Renderer::ambient() const { return underground() ? 0 : mix(0.3f, 1, world::smooth(-0.05f, 0.12f, sun_.y + 0.3f * world::smooth(700, 1300, eye_.y))); }
 
 void Renderer::begin(Vec3 eye, Vec3 ahead, float zoom, float roll) {
     resize();
@@ -418,8 +423,9 @@ void Renderer::draw_shadows(const Terrain& terrain) {
 
 void Renderer::set_light(const Program& p) const {
     p.set("sun", sun_);
-    p.set("earth", earth_);
-    p.set("day", underground() ? 0.0f : 1.0f);
+    p.set("earth", earth());
+    p.set("day", ambient()), p.set("sunny", sunny());
+    p.set("farNext", 5), p.set("farMix", far_mix_);
     p.set("camera", eye_);
     glUniformMatrix4fv(p.at("cascade"), 3, GL_FALSE, cascades_[0].m);
     p.set("cascadeEnd", shadow_ends_);
@@ -497,6 +503,7 @@ void Renderer::update_tracks() {
 
 void Renderer::draw_puffs(float dt) {
     std::vector<float> data;
+    const float shade = underground() ? 1 : mix(0.07f, 1, sunny());
     for (auto& p : puffs_) {
         p.age += dt;
         if (p.falls) p.speed.y -= world::kGravity * dt;
@@ -505,7 +512,8 @@ void Renderer::draw_puffs(float dt) {
         if (p.age >= p.life) continue;
         const float t = p.age / p.life;
         const Vec3 at = p.at - eye_;
-        for (const float v : {at.x, at.y, at.z, p.size + p.grow * p.age, p.color.x, p.color.y, p.color.z, p.alpha * (1 - t * t)}) data.push_back(v);
+        const Vec3 color = p.falls && p.color.x < 1 ? p.color * shade : p.color;  // dust has no light of its own
+        for (const float v : {at.x, at.y, at.z, p.size + p.grow * p.age, color.x, color.y, color.z, p.alpha * (1 - t * t)}) data.push_back(v);
     }
     std::erase_if(puffs_, [](const Puff& p) { return p.age >= p.life; });
     if (data.empty()) return;
@@ -520,7 +528,10 @@ void Renderer::draw_puffs(float dt) {
 }
 
 void Renderer::end(const Terrain& terrain, float dt, double time, const Glass& glass) {
-    std::sort(lamps_.begin(), lamps_.end(), [&](const Lamp& a, const Lamp& b) { return length(a.at - eye_) < length(b.at - eye_); });
+    // Only the six that matter most.
+    const auto seen = [&](const Lamp& l) { const float d = length(l.at - eye_); return l.power / (1 + d * d * 0.02f); };
+    std::sort(lamps_.begin(), lamps_.end(), [&](const Lamp& a, const Lamp& b) { return seen(a) > seen(b); });
+    far_mix_ = terrain.between();
     glEnable(GL_DEPTH_TEST);
     glDepthMask(GL_TRUE);
     glDepthFunc(GL_LEQUAL);
@@ -528,7 +539,7 @@ void Renderer::end(const Terrain& terrain, float dt, double time, const Glass& g
     glDisable(GL_CULL_FACE);
     const bool below = underground();
     update_tracks();
-    if (!below) draw_shadows(terrain);
+    if (sunny() > 0) draw_shadows(terrain);
 
     glBindFramebuffer(GL_FRAMEBUFFER, sharp_frame_);
     glViewport(0, 0, width_, height_);
@@ -538,6 +549,7 @@ void Renderer::end(const Terrain& terrain, float dt, double time, const Glass& g
     bind(1, GL_TEXTURE_2D_ARRAY, shadow_map_);
     bind(2, GL_TEXTURE_2D, terrain.far_shadow());
     bind(3, GL_TEXTURE_2D, tracks_);
+    bind(5, GL_TEXTURE_2D, terrain.next_far_shadow());
     bind(4, GL_TEXTURE_2D_ARRAY, real() ? shadow_map_ : 0);
     const Frustum frustum(view_);
     const Program &thing = thing_[real()], &ground = ground_[real()];
@@ -557,12 +569,12 @@ void Renderer::end(const Terrain& terrain, float dt, double time, const Glass& g
     sky_.use();
     sky_.set("right", right_), sky_.set("up", up_), sky_.set("ahead", ahead_);
     sky_.set("slope", static_cast<float>(width_) / static_cast<float>(height_) / zoom_, 1 / zoom_);
-    sky_.set("sun", sun_), sky_.set("earth", earth_), sky_.set("time", static_cast<float>(time));
+    sky_.set("sun", sun_), sky_.set("earth", earth()), sky_.set("time", static_cast<float>(time));
     if (!below) glDrawArrays(GL_TRIANGLES, 0, 3);
     glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE);
     star_.use();
-    star_.set("view", view_), star_.set("earth", earth_), star_.set("dpr", dpr_);
+    star_.set("view", view_), star_.set("earth", earth()), star_.set("dpr", dpr_);
     glBindVertexArray(stars_);
     if (!below) glDrawArrays(GL_POINTS, 0, 5200);
     glBindVertexArray(empty_);
@@ -653,12 +665,12 @@ void Renderer::finish(float dt, double time, const Glass& glass) {
     final.use();
     final.set("scene", 0), final.set("bloom", 1), final.set("glow", !glow ? 0.0f : real() ? 0.05f : 0.085f);
     final.set("faint", glass.faint), final.set("time", static_cast<float>(std::fmod(time, 10.0)));
-    final.set("size", static_cast<float>(width_), static_cast<float>(height_)), final.set("day", underground() ? 0.0f : 1.0f);
+    final.set("size", static_cast<float>(width_), static_cast<float>(height_)), final.set("day", ambient());
     final.set("visor", glass.visor), final.set("fog", glass.fog), final.set("cracks", glass.cracks);
     if (real()) {
         const Vec3 at = point(view_, sun_);
         const float w = dot(sun_, ahead_);
-        final.set("sunAt", Vec3{at.x / std::max(w, 0.01f) * 0.5f + 0.5f, at.y / std::max(w, 0.01f) * 0.5f + 0.5f, w > 0.1f && !underground() ? 1.0f : 0.0f});
+        final.set("sunAt", Vec3{at.x / std::max(w, 0.01f) * 0.5f + 0.5f, at.y / std::max(w, 0.01f) * 0.5f + 0.5f, w > 0.1f && sunny() > 0 ? 1.0f : 0.0f});
         final.set("corners", 2), final.set("depth", 3), final.set("exposure", 4);
         bind(2, GL_TEXTURE_2D, corners_[1]);
         bind(3, GL_TEXTURE_2D, depth_);

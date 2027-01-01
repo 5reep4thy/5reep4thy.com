@@ -161,6 +161,7 @@ void Inside::draw(Renderer& r, float time) const {
                 }
                 break;
             }
+            case Use::match: knob(at, 0.16f, playing ? green : warm, playing ? 3 : 1 + wave); break;
             case Use::telescope: break;
         }
     }
@@ -223,7 +224,7 @@ float Rocket::fly(const Controls& c, float dt) {
         if (!c.up && forward <= 0) turned = blend(turned, around({0, 1, 0}, 0) * around({1, 0, 0}, kPi / 2), ease(3, dt));
     }
     at.y = std::min(at.y, 2300.0f);
-    if (const float far = std::hypot(at.x, at.z); far > world::kRadius) at.x *= world::kRadius / far, at.z *= world::kRadius / far;
+    if (const float far = std::hypot(at.x, at.z); far > world::kFlight) at.x *= world::kFlight / far, at.z *= world::kFlight / far;
     return hit;
 }
 

@@ -204,9 +204,10 @@ void Rover::drive(Scenery& scenery, float throttle, float steering, bool brake, 
         const float into = dot(velocity, normal);
         if (into < 0) velocity = velocity - normal * (into * 1.25f);
     }
-    if (const float far = std::hypot(at.x, at.z); far > world::kRadius) {
-        const Vec3 out{at.x / far, 0, at.z / far};
-        at.x = out.x * world::kRadius, at.z = out.z * world::kRadius;
+    if (!world::open(at.x, at.z)) {
+        const Vec3 before = at;
+        world::keep_in(at.x, at.z);
+        const Vec3 out = normalize(before - at);
         velocity = velocity - out * std::max(0.0f, dot(velocity, out));
     }
 }

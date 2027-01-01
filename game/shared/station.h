@@ -182,7 +182,7 @@ inline bool indoors(Spot s) { return room_at(s) > kHangar; }
 
 // ---- things to use ----
 
-enum class Use : std::uint8_t { lights, alarm, hologram, music, food, telescope, water, plant, bell, log };
+enum class Use : std::uint8_t { lights, alarm, hologram, music, food, telescope, water, plant, bell, log, match };
 struct Thing {
     Use use;
     Spot at;
@@ -199,7 +199,8 @@ inline constexpr Thing kThings[] = {
     {Use::water, {0, 4.6f, -36}},
     {Use::plant, {-3.6f, -6.4f, -34}, 4, 0}, {Use::plant, {-3.6f, -6.4f, -36.5f}, 4, 1}, {Use::plant, {3.6f, -6.4f, -34}, 4, 2}, {Use::plant, {3.6f, -6.4f, -36.5f}, 4, 3},
     {Use::bell, {-31, -2.1f, -48.6f}, 1, 0}, {Use::bell, {-29, -2.1f, -48.6f}, 1, 1}, {Use::bell, {-27, -2.1f, -48.6f}, 1, 2}, {Use::bell, {-25, -2.1f, -48.6f}, 1, 3}, {Use::bell, {-23, -2.1f, -48.6f}, 1, 4},
-    {Use::log, {-22, -2.2f, -35.2f}, 1, 0}, {Use::log, {26, -2.8f, -40.5f}, 1, 1}, {Use::log, {7.4f, 21, -49.6f}, 1, 2}, {Use::log, {7.6f, -2.4f, -70}, 1, 3}};
+    {Use::log, {-22, -2.2f, -35.2f}, 1, 0}, {Use::log, {26, -2.8f, -40.5f}, 1, 1}, {Use::log, {7.4f, 21, -49.6f}, 1, 2}, {Use::log, {7.6f, -2.4f, -70}, 1, 3},
+    {Use::match, {3.6f, -17.2f, -42}}};       // beside the way into the court
 inline constexpr int kThingCount = static_cast<int>(std::size(kThings));
 inline constexpr float kUseDistance = 3.4f;  // from the middle of the body
 inline constexpr float kAlarmTime = 12;      // seconds, then it stops by itself

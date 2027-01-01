@@ -70,6 +70,7 @@ enum Id {
     globe, moon_ball, court_ball, station_hoop, plant, berries, bell,  // what moves in there
     cavern, lift, post, slab,                                // the tunnels
     lander, probe, monolith, crystals, wreck, old_dish, arch, columns, mirror, buried, lookout, giant,  // landmarks
+    shelter, turret, turret_head, rack, rift, hook,     // what people build, and the tools
     count
 };
 Shape build(Id id);

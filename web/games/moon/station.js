@@ -14,6 +14,7 @@ export const things = {
   8: { name: "Strawberries", color: "#ff7d8a", does: (state) => state === 3 ? "Pick the strawberries" : "Water the plant" },
   9: { name: "Chime", color: "#d9b3ff", does: () => "Ring the chime" },
   10: { name: "Log", color: "#7cc8ff", does: () => "Read the log" },
+  11: { name: "Match", color: "#ffb866", does: (on) => on ? "The match is on" : "Start a match. You play for the half you are in" },
 };
 
 const logs = [

@@ -22,6 +22,7 @@ struct Inside {
     std::array<float, station::kThingCount> touched{};  // seconds since someone used it
     Vec3 ball, ball_speed, ball_told;
     Quat ball_turned;
+    bool playing = false;  // a match in the ball court
 
     Inside() { touched.fill(100), ball = ball_told = vec(station::at(station::kRooms[station::kCourt].middle)); }
     void step(float dt);

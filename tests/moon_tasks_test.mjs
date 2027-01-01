@@ -201,7 +201,7 @@ part("the breakers have to be on together", "aj", async (a, b) => {
 });
 part("inside the station: things change for everyone, only up close; the ball scores", "aj", async (a, b) => {
   const inside = (p, x, y, z) => drift(p, x - 40, y + 1499, z - 500);  // so that the middle of the body is there
-  assert.ok(a.things.length === 20 && a.things.every((s) => s === 0));
+  assert.ok(a.things.length === 21 && a.things.every((s) => s === 0));
   await until("the ball", () => a.ball);
   a.use(0);
   await to_station(a, b);

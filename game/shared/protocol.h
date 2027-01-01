@@ -12,9 +12,9 @@
 
 namespace protocol {
 
-// Raise this when anything below, in world.h, station.h or cave.h changes, so that a page left open from
+// Raise this when anything below, in world.h, station.h, cave.h or outpost.h changes, so that a page left open from
 // before an update is told to reload.
-inline constexpr std::uint8_t kVersion = 5;
+inline constexpr std::uint8_t kVersion = 6;
 
 inline constexpr int kMaxPlayers = 32;
 inline constexpr int kSeats = 4;
@@ -58,10 +58,17 @@ enum class ToServer : std::uint8_t {
              // whom not to when hearing everyone. One bit for each player, the lowest for id 1
     use,     // u8 thing at the station, or station::kBall, which goes where the player looks. In the tunnels or
              // at the lift down to them, one of cave::kThings
+    tool,    // outpost::Tool: taken from the rack at the base
+    use_tool,  // f32 x, y, z: where the player aims, for the hook
+    build,   // outpost::Part, f32 x, z, u8 which way it faces, a full turn being 256
+    unbuild,  // u8 part: one of their own, close by
+    race,    // at the start, at the wheel of a rover
+    pick,    // u8: one of the finds
+    use_far,  // u8: one of outpost::kFar
 };
 enum class ToClient : std::uint8_t {
     welcome = 1,  // u8 your id, u16 found (one bit per landmark)
-    crew,         // u8 n, n * (u8 id, u8 colour, u32 score, u32 account, text name). The account number lasts, the id does not
+    crew,         // u8 n, n * (u8 id, u8 colour, u8 tool, u32 score, u32 account, text name). The account number lasts, the id does not
     snapshot,     // u32 ms, u8 n, n * (u8 id, State, u8 health), u8 m, m * (u8 id, RoverState, u8 cargo, u8 seats[4]),
                   // u8 k, k * AlienState. A rocket's cargo is the port it is docked at, or 0
     tasks,        // u32 done, u8 level, u8 done in this level, u8 needed for the next, u8 n, n * task:
@@ -87,6 +94,19 @@ enum class ToClient : std::uint8_t {
     cave,         // u8 1 if the door is open, u8 n, n * u8 1 if on or taken: of cave::kThings
     cave_used,    // u8 id, u8 thing: to those in touch with whoever it was
     signal,       // u8 1 if the base is in reach, u32 who else is, one bit each as in ToServer::radio
+    sky,          // f32 time of day, outpost::Event, outpost::Stage, u16 seconds left of that, f32 x, z: of a quake
+    strike,       // f32 x, z, u16 ms until the meteor hits
+    finds,        // u8 n, n * (u8 number, outpost::Find, f32 x, z)
+    parts,        // u32 stock, u8 n, n * (u8 number, outpost::Part, f32 x, z, u8 facing, u32 account of who built it)
+    note,         // text: why something did not work
+    scan,         // u8 id, u8 n, n * (outpost::Scanned, f32 x, z)
+    tool_used,    // u8 id, outpost::Tool, f32 x, y, z
+    turret,       // u8 part, f32 x, y, z: what it shoots at
+    race,         // outpost::Stage, u16 tenths of a second left before the start, or since then, u8 n,
+                  // n * (u8 id, u8 gates passed, u32 ms it took, or 0)
+    match,        // outpost::Stage, u16 seconds left, u8 goals of each team, u32 who is in each
+    far_side,     // u8 n, n * u8 1 if on: of outpost::kFar
+    far_used,     // u8 id, u8 thing
 };
 enum class Event : std::uint8_t {
     task_done = 1, level_up, found, sample, loaded,
@@ -98,6 +118,11 @@ enum class Event : std::uint8_t {
     hurt,        // only to the player
     missed,      // two keys were not turned together; which: the task
     placed,      // a load of the crane, or a probe that was dug up; which: the task
+    picked,      // which: outpost::Find
+    linked,      // the far side can talk to the base
+    race_won,
+    match_won,   // which: the team, 1 or 2, or 0 if neither. The player is anyone in it
+    built,       // which: outpost::Part
 };
 
 enum class TaskKind : std::uint8_t {

@@ -91,6 +91,9 @@ struct Terrain::Piece {
     Vec3 corner() const { return {-kHalf + static_cast<float>(x) * size_of(level), 0, -kHalf + static_cast<float>(z) * size_of(level)}; }
 };
 
+// The sun moves in this many steps a day, and what lies between two is mixed from both.
+constexpr int kSunSteps = 300;
+
 struct Terrain::Shared {
     struct Want {
         int level, x, z;
@@ -106,7 +109,40 @@ struct Terrain::Shared {
     std::vector<std::uint8_t> relief;
     std::atomic<int> rows{0};
     std::atomic<bool> maps_done{false};
+    std::atomic<int> reach_done{-1};  // the step that `reach` is for
+
+    void shade(int step);
 };
+
+// Shadows reach away from the sun, one line of places at a time: at each place, how high up is
+// it still dark because of what is further along?
+void Terrain::Shared::shade(int step) {
+    const auto sun = world::sun(static_cast<float>(step) / kSunSteps);
+    const int n = map;
+    const float texel = kMapSize / static_cast<float>(n);
+    const bool by_x = std::abs(sun.x) >= std::abs(sun.z);
+    const float main = by_x ? sun.x : sun.z, flat = std::hypot(sun.x, sun.z);
+    const float shift = (by_x ? sun.z : sun.x) / std::abs(main), drop = std::max(sun.y, 0.02f) / flat * (flat / std::abs(main)) * texel;
+    const int to_sun = main > 0 ? 1 : -1;
+    const auto place = [&](int along, int across) { return static_cast<std::size_t>(by_x ? across * n + along : along * n + across); };
+    std::vector<float> top(static_cast<std::size_t>(n)), before(static_cast<std::size_t>(n));
+    reach.resize(heights.size());
+    for (int k = 0; k < n; ++k) {
+        const int i = to_sun > 0 ? n - 1 - k : k;
+        std::swap(top, before);
+        for (int j = 0; j < n; ++j) {
+            float dark = -1000;
+            if (k) {
+                const float from = std::clamp(static_cast<float>(j) + shift, 0.0f, static_cast<float>(n - 1));
+                const int a = static_cast<int>(from), b = std::min(a + 1, n - 1);
+                dark = mix(before[static_cast<std::size_t>(a)], before[static_cast<std::size_t>(b)], from - static_cast<float>(a)) - drop;
+            }
+            reach[place(i, j)] = half_float(dark);
+            top[static_cast<std::size_t>(j)] = std::max(heights[place(i, j)], dark);
+        }
+    }
+    reach_done = step;
+}
 
 Terrain::Terrain() : shared_(std::make_shared<Shared>()) {
     // Two bytes of position and one that says whether it is on the skirt.
@@ -156,24 +192,9 @@ Terrain::Terrain() : shared_(std::make_shared<Shared>()) {
                 }
             if (s.rows.fetch_add(kRows) + kRows < s.map) return;
 
-            // The last one done goes on. Shadows reach away from the sun, one column at a time:
-            // at each place, how high up is it still dark because of what is further along?
+            // The last one done goes on.
             const int n = s.map;
-            std::vector<float> top(s.heights), reach(s.heights.size(), -1000.0f);
-            const float along = 1 / std::cos(world::kSunAzimuth) * texel, drop = std::tan(world::kSunElevation) * along;
-            const float shift = std::tan(world::kSunAzimuth);
-            for (int i = n - 2; i >= 0; --i)
-                for (int j = 0; j < n; ++j) {
-                    const float from = std::min(static_cast<float>(j) + shift, static_cast<float>(n - 1));
-                    const int a = static_cast<int>(from), b = std::min(a + 1, n - 1);
-                    const float dark = mix(top[a * n + i + 1], top[b * n + i + 1], from - static_cast<float>(a)) - drop;
-                    reach[j * n + i] = dark;
-                    top[j * n + i] = std::max(top[j * n + i], dark);
-                }
-            s.reach.resize(reach.size());
-            for (std::size_t k = 0; k < reach.size(); ++k) s.reach[k] = half_float(reach[k]);
-
-            s.relief.resize(reach.size() * 4);
+            s.relief.resize(s.heights.size() * 4);
             for (int j = 0; j < n; ++j)
                 for (int i = 0; i < n; ++i) {
                     const auto h = [&](int x, int z) { return s.heights[std::clamp(z, 0, n - 1) * n + std::clamp(x, 0, n - 1)]; };
@@ -195,7 +216,7 @@ Terrain::~Terrain() = default;
 
 const std::vector<std::uint8_t>& Terrain::relief() const { return shared_->relief; }
 int Terrain::relief_size() const { return shared_->map; }
-bool Terrain::ready() const { return far_shadow_ && missing_ == 0; }
+bool Terrain::ready() const { return far_shadow_[0] && missing_ == 0; }
 float Terrain::loaded() const {
     const float maps = static_cast<float>(shared_->rows) / static_cast<float>(shared_->map);
     return 0.5f * std::min(maps, 1.0f) + 0.5f * static_cast<float>(pieces_.size()) / static_cast<float>(pieces_.size() + missing_);
@@ -249,17 +270,31 @@ void Terrain::choose(int level, int x, int z) {
     chosen_.push_back(piece);
 }
 
-void Terrain::finish_maps() {
-    if (far_shadow_ || !shared_->maps_done) return;
-    far_shadow_ = make_texture(GL_R16F, shared_->map, shared_->map, GL_RED, GL_HALF_FLOAT, shared_->reach.data(), GL_LINEAR, GL_LINEAR, GL_CLAMP_TO_EDGE);
-    shared_->heights = {}, shared_->bright = {}, shared_->reach = {};
+void Terrain::follow_sun(float time) {
+    Shared& s = *shared_;
+    if (!s.maps_done) return;
+    const float steps = time * kSunSteps;
+    const int want = static_cast<int>(steps) % kSunSteps, after = (want + 1) % kSunSteps;
+    if (const int done = s.reach_done; done >= 0) {
+        // In place of the one that is no longer needed.
+        const std::size_t to = shows_[0] == (done == want ? after : want) ? 1 : 0;
+        if (!far_shadow_[to]) far_shadow_[to] = make_texture(GL_R16F, s.map, s.map, GL_RED, GL_HALF_FLOAT, s.reach.data(), GL_LINEAR, GL_LINEAR, GL_CLAMP_TO_EDGE);
+        else glBindTexture(GL_TEXTURE_2D, far_shadow_[to]), glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, s.map, s.map, GL_RED, GL_HALF_FLOAT, s.reach.data());
+        shows_[to] = done;
+        s.reach_done = -1, shading_ = false;
+    }
+    const auto find = [&](int step) { return shows_[0] == step ? 0 : shows_[1] == step ? 1 : -1; };
+    const int a = find(want), b = find(after);
+    if (a >= 0) now_ = static_cast<std::size_t>(a), next_ = b >= 0 ? static_cast<std::size_t>(b) : now_, between_ = b >= 0 ? steps - std::floor(steps) : 0;
+    if (shading_ || (a >= 0 && b >= 0)) return;
+    shading_ = true;
+    jobs::add([shared = shared_, step = a < 0 ? want : after] { shared->shade(step); });
 }
 
 void Terrain::update(Vec3 camera, float quality) {
     ++frame_;
     camera_ = camera;
     split_ = quality;
-    finish_maps();
     jobs::run_for(ready() ? 6 : 30);
 
     std::vector<Built> built;

@@ -65,9 +65,25 @@ progress::-moz-progress-bar { background: var(--sunlit); }
 #hurt.on { animation: hurt 0.55s ease-out; }
 #hud.down #hurt { opacity: 0.45; animation: none; }
 @keyframes hurt { from { opacity: 1; } }
-#clock, #flight, #code, #bearings { position: absolute; background: rgb(6 9 17 / 0.5); border-radius: 12px; }
+#flight, #code, #bearings { position: absolute; }
+#clock, #flight, #code, #bearings { background: rgb(6 9 17 / 0.5); border-radius: 12px; }
 #click { position: absolute; left: 50%; top: 64%; transform: translateX(-50%); padding: 0.3rem 0.9rem; border-radius: 8px; background: rgb(6 9 17 / 0.72); }
-#clock { left: 50%; top: 4.4rem; transform: translateX(-50%); padding: 0.3rem 0.9rem; text-align: center; white-space: nowrap; }
+/* In the middle at the top, one under the other. */
+#top { position: absolute; top: 4.4rem; left: 0; right: 0; margin: 0 auto; width: min(34rem, 90vw); display: flex; flex-direction: column; align-items: center; gap: 0.5rem; }
+#top > [hidden] { display: none; }
+.panel { background: rgb(6 9 17 / 0.72); border-radius: 12px; padding: 0.45rem 0.9rem; text-align: center; max-width: 26rem; }
+.panel p { font-size: 0.875rem; color: #d4dae6; }
+#event { border: 1px solid var(--alarm); }
+#race ol { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.15rem 0.9rem; font-size: 0.875rem; }
+#race li { border-left: 0.25rem solid var(--suit); padding-left: 0.4rem; font-variant-numeric: tabular-nums; }
+#match strong, #race strong { font: 500 1.15rem/1.3 var(--display); font-variant-numeric: tabular-nums; }
+#building.bad { border: 1px solid var(--alarm); }
+#training { border: 1px solid var(--sunlit); }
+#training p { font-size: 1rem; color: inherit; }
+#training progress { margin: 0.4rem 0; }
+#training button { pointer-events: auto; border: 0; background: none; color: #d4dae6; font: inherit; font-size: 0.8125rem; cursor: pointer; }
+#training kbd { font: 700 0.75rem/1.2rem var(--body); padding: 0 0.3rem; border-radius: 3px; background: var(--starlight); color: #10141d; text-shadow: none; }
+#clock { padding: 0.3rem 0.9rem; text-align: center; white-space: nowrap; }
 #clock time { display: block; font: 500 1.5rem/1.2 var(--display); font-variant-numeric: tabular-nums; }
 #clock span { display: block; font-size: 0.8125rem; color: #d4dae6; }
 #clock.late time { color: var(--alarm); }
@@ -99,7 +115,7 @@ progress::-moz-progress-bar { background: var(--sunlit); }
 #labels .person span::after { display: none; }
 #labels .sos b { background: var(--alarm); color: #200502; text-shadow: none; }
 
-#notices { position: absolute; left: 50%; top: 19%; transform: translateX(-50%); display: grid; gap: 0.4rem; justify-items: center; text-align: center; width: min(34rem, 90vw); }
+#notices { display: grid; gap: 0.4rem; justify-items: center; text-align: center; width: 100%; }
 #notices p { font: 500 1.35rem/1.3 var(--display); animation: arrive 0.3s ease-out; }
 #notices p.small { font: 500 1rem/1.4 var(--body); }
 @keyframes arrive { from { opacity: 0; transform: translateY(8px); } }
@@ -184,7 +200,7 @@ dialog::backdrop { background: rgb(0 0 0 / 0.55); }
 #touch .more { width: calc(3 * var(--u)); height: calc(3 * var(--u)); right: calc(var(--r) + 0.85 * var(--u)); bottom: calc(var(--b) + 10.9 * var(--u)); }
 #touch .talk { width: calc(3 * var(--u)); height: calc(3 * var(--u)); right: calc(var(--r) + 4.6 * var(--u)); bottom: calc(var(--b) + 10.9 * var(--u)); }
 #touch .talk.on { background: var(--sunlit); color: #1d1204; }
-#more { position: absolute; right: calc(var(--r) + 8.2 * var(--u)); bottom: calc(var(--b) + 10.9 * var(--u)); display: flex; gap: 0.35rem; padding: 0.25rem; border-radius: 999px; background: rgb(6 9 17 / 0.6); }
+#more { position: absolute; right: calc(var(--r) + 8.2 * var(--u)); bottom: calc(var(--b) + 10.9 * var(--u)); display: flex; gap: 0.35rem; padding: 0.25rem; border-radius: 999px; background: rgb(6 9 17 / 0.94); }
 #touch #more button { position: static; width: auto; padding: 0 0.6rem; height: 2.75rem; border: 0; border-radius: 999px; background: none; }
 #touch .sos { background: var(--alarm); border-color: #fff; color: #200502; font-weight: 700; text-shadow: none; right: calc(var(--r) + 11 * var(--u)); bottom: calc(var(--b) + 1.2 * var(--u)); }
 #touch .corner { width: 2.6rem; height: 2.6rem; border-color: rgb(255 255 255 / 0.25); right: calc(var(--r) + 6.4rem); }
@@ -214,12 +230,19 @@ dialog::backdrop { background: rgb(0 0 0 / 0.55); }
 .touch #tasks ul { gap: 0.4rem; margin-top: 0.5rem !important; }
 .touch #compass, .touch #crew { display: none; }
 .touch #mini { width: 6rem; height: 6rem; top: var(--t); right: var(--r); }
-.touch #clock { top: var(--t); padding: 0.1rem 0.7rem; }
+.touch #top { top: var(--t); width: min(24rem, 44vw); gap: 0.3rem; }
+.touch .panel { padding: 0.25rem 0.7rem; font-size: 0.8125rem; }
+.touch .panel p, .touch #race ol { font-size: 0.75rem; line-height: 1.3; }
+.touch #training p { font-size: 0.8125rem; }
+.touch #training button { min-height: 2rem; text-decoration: underline; }
+.touch #training kbd { display: none; }
+.touch :is(#match, #race) strong { font-size: 0.9375rem; }
+.touch #clock { padding: 0.1rem 0.7rem; }
 .touch #clock time { font-size: 1.05rem; }
 .touch #clock span { font-size: 0.6875rem; }
-.touch #suit { bottom: var(--b); gap: 0.7rem; padding: 0.25rem 0.7rem 0.4rem; }
-.touch .gauge { width: 5.2rem; font-size: 0.6875rem; gap: 0.1rem; }
-.touch #health { width: 7.5rem; }
+.touch #suit { left: calc(50% - 1.6rem); bottom: var(--b); gap: 0.7rem; padding: 0.25rem 0.7rem 0.4rem; }
+.touch .gauge { width: 4.4rem; font-size: 0.6875rem; gap: 0.1rem; }
+.touch #health { width: 6rem; }
 .touch meter { height: 5px; }
 .touch #speed { width: auto; white-space: nowrap; font-size: 0.6875rem; }
 .touch #chat { left: var(--l); top: calc(var(--t) + 3.4rem); bottom: auto; width: 15rem; font-size: 0.75rem; }
@@ -232,7 +255,6 @@ dialog::backdrop { background: rgb(0 0 0 / 0.55); }
 .touch #radio, .touch #flight:not([hidden]) ~ #radio { right: var(--r); top: calc(var(--t) + 6.3rem); bottom: auto; font-size: 0.6875rem; display: flex; gap: 0.3rem; }
 .touch #radio ul { display: flex; gap: 0.3rem; }
 .touch #radio :is(p, li) { white-space: nowrap; }
-.touch #notices { top: 22%; width: min(24rem, 44vw); }
 .touch #notices p { font-size: 1.05rem; }
 .touch #notices p.small { font-size: 0.8125rem; }
 /* What there is to do right now is itself the button. */
@@ -246,12 +268,12 @@ dialog::backdrop { background: rgb(0 0 0 / 0.55); }
 .touch #prompt progress::-moz-progress-bar { background: #1d1204; }
 @media (orientation: portrait) {
   .touch #tasks { width: 10.5rem; }
-  .touch #clock { top: calc(var(--t) + 3.4rem); left: var(--l); transform: none; }
+  .touch #top { top: 30%; width: 80vw; }
+  .touch #clock { position: fixed; top: calc(var(--t) + 3.4rem); left: var(--l); }
   .touch #chat, .touch #flight { top: calc(var(--t) + 7.2rem); }
   .touch #chat { width: 60vw; }
   .touch #flight:not([hidden]) ~ #chat:not(.open) { top: calc(var(--t) + 15.5rem); }
   .touch #suit { left: auto; right: var(--r); bottom: auto; top: calc(var(--t) + 6.6rem); transform: none; flex-direction: column; align-items: end; gap: 0.3rem; }
-  .touch #notices { top: 41%; width: 80vw; }
   .touch #prompt { left: 50%; top: 55%; transform: translateX(-50%); }
   #stick { width: 50%; height: 45%; }
   #touch .fire { right: calc(var(--r) + 4 * var(--u)); }
@@ -263,9 +285,27 @@ dialog::backdrop { background: rgb(0 0 0 / 0.55); }
 
 /* Down in the tunnels. */
 #hud.below #tasks, #hud.below #clock { display: none; }
-#signal { position: absolute; left: 50%; top: 4.2rem; transform: translateX(-50%); margin: 0; padding: 0.2rem 0.75rem; border-radius: 6px; background: rgb(0 0 0 / 0.55); font-size: 0.875rem; color: #8ff0b0; white-space: nowrap; }
+#signal { margin: 0; padding: 0.2rem 0.75rem; border-radius: 6px; background: rgb(0 0 0 / 0.55); font-size: 0.875rem; color: #8ff0b0; white-space: nowrap; }
 #signal.lost { color: #ffb866; }
 #signal span { color: #dfe5f0; }
 #signal[hidden] { display: none; }
 #touch .torch { font-size: 0.875rem; font-weight: 600; }
-.touch #signal { top: 0.75rem; }
+
+/* Tools and building. */
+#tool { font-size: 0.875rem; white-space: nowrap; }
+#tool:empty { display: none; }
+#tool.waits { opacity: 0.55; }
+.touch #tool { display: none; }
+#touch .tool { font-size: 0.75rem; font-weight: 600; line-height: 1.1; width: calc(3.4 * var(--u)); height: calc(3.4 * var(--u)); right: calc(var(--r) + 11 * var(--u)); bottom: calc(var(--b) + 1.2 * var(--u)); }
+#touch .tool:disabled { opacity: 0.5; }
+#touch .tool ~ .sos:not([hidden]) { right: calc(var(--r) + 15 * var(--u)); }
+#build { width: 34rem; }
+#parts { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: 0.6rem; margin: 1rem 0; }
+#parts button { display: grid; gap: 0.2rem; text-align: left; padding: 0.7rem 0.9rem; border: 1px solid var(--line); border-radius: 8px; background: #0a101c; color: inherit; font: inherit; cursor: pointer; }
+#parts button:disabled { opacity: 0.5; cursor: default; }
+#parts span { display: flex; justify-content: space-between; font-weight: 600; }
+#parts small { color: var(--dim); font-size: 0.875rem; }
+#records #races ol { list-style: none; margin: 0.8rem 0 2rem; padding: 0; }
+#races li { display: flex; justify-content: space-between; padding: 0.3rem 0.5rem; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+#races li b { font-weight: 600; border-left: 0.3rem solid var(--suit, transparent); padding-left: 0.6rem; }
+#records #races { margin-top: 2rem; }
