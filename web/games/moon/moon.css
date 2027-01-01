@@ -109,6 +109,7 @@ progress::-moz-progress-bar { background: var(--sunlit); }
 
 #labels div { position: absolute; left: 0; top: 0; white-space: nowrap; text-align: center; font-size: 0.8125rem; line-height: 1.25; will-change: transform; }
 #labels div > span { display: block; transform: translate(-50%, -100%); }
+#labels .covered { opacity: 0; }
 #labels b { font-weight: 600; }
 #labels small { display: block; color: #d4dae6; font-size: 0.75rem; font-variant-numeric: tabular-nums; }
 #labels span::after { content: ""; display: block; width: 7px; height: 7px; margin: 3px auto 0; border-radius: 50%; background: var(--mark); box-shadow: 0 0 0 1px rgb(0 0 0 / 0.5); }
@@ -255,7 +256,7 @@ dialog::backdrop { background: rgb(0 0 0 / 0.55); }
 .touch #radio, .touch #flight:not([hidden]) ~ #radio { right: var(--r); top: calc(var(--t) + 6.3rem); bottom: auto; font-size: 0.6875rem; display: flex; gap: 0.3rem; }
 .touch #radio ul { display: flex; gap: 0.3rem; }
 .touch #radio :is(p, li) { white-space: nowrap; }
-.touch #notices p { font-size: 1.05rem; }
+.touch #notices p { font-size: 1.05rem; padding: 0.1rem 0.7rem; border-radius: 8px; background: rgb(6 9 17 / 0.6); }
 .touch #notices p.small { font-size: 0.8125rem; }
 /* What there is to do right now is itself the button. */
 .touch #prompt { left: 55%; top: 52%; transform: none; max-width: 12.5rem; padding: 0.6rem 1rem; white-space: normal; font-size: 0.875rem; line-height: 1.25; pointer-events: auto; touch-action: none; user-select: none; -webkit-user-select: none; background: var(--sunlit); color: #1d1204; text-shadow: none; font-weight: 600; border-radius: 12px; }
@@ -268,12 +269,12 @@ dialog::backdrop { background: rgb(0 0 0 / 0.55); }
 .touch #prompt progress::-moz-progress-bar { background: #1d1204; }
 @media (orientation: portrait) {
   .touch #tasks { width: 10.5rem; }
-  .touch #top { top: 30%; width: 80vw; }
+  .touch #top { top: max(30%, 16.5rem); width: 80vw; }
   .touch #clock { position: fixed; top: calc(var(--t) + 3.4rem); left: var(--l); }
   .touch #chat, .touch #flight { top: calc(var(--t) + 7.2rem); }
   .touch #chat { width: 60vw; }
   .touch #flight:not([hidden]) ~ #chat:not(.open) { top: calc(var(--t) + 15.5rem); }
-  .touch #suit { left: auto; right: var(--r); bottom: auto; top: calc(var(--t) + 6.6rem); transform: none; flex-direction: column; align-items: end; gap: 0.3rem; }
+  .touch #suit { left: auto; right: var(--r); bottom: auto; top: calc(var(--t) + 7.9rem); transform: none; flex-direction: column; align-items: end; gap: 0.3rem; }
   .touch #prompt { left: 50%; top: 55%; transform: translateX(-50%); }
   #stick { width: 50%; height: 45%; }
   #touch .fire { right: calc(var(--r) + 4 * var(--u)); }

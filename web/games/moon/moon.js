@@ -118,6 +118,19 @@ function notice(text, small = false, seconds = 5) {
   $("#notices").append(line);
   while ($("#notices").children.length > 3) $("#notices").firstChild.remove();
   setTimeout(() => line.remove(), seconds * 1000);
+  return line;
+}
+// Where the clock, panels and notices are on a phone, so that no name of a place shows through them.
+const covered = { at: 0, boxes: [] };
+const halfWidth = (text) => text.length * 3.7 + 8;  // of a name, about
+function isCovered(x, y, text) {
+  const now = performance.now();
+  if (now - covered.at > 150) {
+    covered.at = now;
+    covered.boxes = [...document.querySelectorAll("#top > :not(#notices, [hidden]), #notices p")].map((node) => node.getBoundingClientRect());
+  }
+  const half = halfWidth(text);  // and about 45 pixels high
+  return covered.boxes.some((box) => x + half > box.left && x - half < box.right && y > box.top && y - 45 < box.bottom);
 }
 function say(id, text) {
   const person = crew.get(id), name = element("b", {}, person?.name ?? "Base");
@@ -239,7 +252,11 @@ const receive = {
       if (!training.running()) notice(phone ? "Follow the columns of light to the tasks" : "Follow the columns of light to the tasks. Rovers are parked behind the landing pad.", true, 9);
       if (!phone && !training.running()) notice("Hold C to talk to the crew. Tab shows who is here.", true, 9);
     }
-    if (!me && phone && innerHeight > innerWidth) notice("Turn your phone sideways to play", false, 9);
+    const upright = matchMedia("(orientation: portrait)");
+    if (!me && phone && upright.matches) {
+      const line = notice("Turn your phone sideways to play", false, 9);
+      upright.addEventListener("change", () => line.remove(), { once: true });
+    }
     me = id;
     showCode();
     showBearings();
@@ -582,9 +599,10 @@ function show(frame, data) {
     if (label.color !== color) label.node.style.setProperty("--mark", label.color = color);
     const metres = far(distance);
     if (label.metres !== metres) label.away.textContent = label.metres = metres;
-    // On a phone held sideways, the buttons are along both edges.
-    const edge = phone && width > height ? 150 : 0, across = Math.max(edge, Math.min(width - edge, data[i + 2] * width));
-    label.node.style.transform = `translate(${across.toFixed(1)}px, ${(data[i + 3] * height).toFixed(1)}px)`;
+    // On a phone held sideways, the buttons are along both edges. Held upright, names would be cut off there.
+    const edge = !phone ? 0 : width > height ? 150 : halfWidth(text), across = Math.max(edge, Math.min(width - edge, data[i + 2] * width)), level = data[i + 3] * height;
+    label.node.style.transform = `translate(${across.toFixed(1)}px, ${level.toFixed(1)}px)`;
+    if (phone) label.node.classList.toggle("covered", kind !== "sos" && isCovered(across, level, text));
   }
   for (const [key, label] of labels) if (!seen.has(key)) { label.node.remove(); labels.delete(key); }
 
