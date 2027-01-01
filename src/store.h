@@ -27,6 +27,21 @@ struct Device {
     std::int64_t created_at = 0, last_used = 0;
 };
 
+// A link that shows one file to anyone who has it.
+struct Share {
+    std::string id;    // names it without letting anyone use it
+    std::string path;  // in the shared folder
+    std::string mark;  // of the file as it was then: a different one in its place is not shared
+    std::int64_t user_id = 0, created_at = 0, expires_at = 0;
+};
+// A link that lets one person make an account.
+struct Invite {
+    std::string id;
+    std::string note;  // whom it is for
+    std::int64_t created_at = 0, expires_at = 0;
+};
+enum class Accepted { yes, expired, taken };
+
 struct MoonBuilt {
     int kind = 0;  // of the task that left it
     std::int64_t x = 0, z = 0;  // centimetres
@@ -84,6 +99,22 @@ public:
     bool delete_device(std::int64_t user_id, const std::string& id);  // false if there is no such device
     // Signs the user out everywhere, but for the device with this id if there is one.
     std::int64_t delete_devices(std::int64_t user_id, const std::string& but = {});
+
+    // Links. As with sessions, only the hashes of their tokens are kept.
+    bool add_share(const std::string& token_hash, const Share& share);  // false if there are too many
+    std::optional<Share> share(const std::string& token_hash);
+    std::vector<Share> shares();  // those that still work, newest first
+    bool delete_share(const std::string& id);
+    void move_shares(const std::string& from, const std::string& to);  // of a file, or of everything in a folder
+    void delete_shares(const std::string& path);                       // the same
+
+    void add_invite(const std::string& token_hash, const std::string& note, std::int64_t expires_at);
+    bool has_invite(const std::string& token_hash);
+    std::vector<Invite> invites();
+    bool delete_invite(const std::string& id);
+    // Uses up the invite and creates the account, or does neither. With a Google account, the email
+    // is one that Google checked, so it counts as if the owner of the site had added it.
+    Accepted accept_invite(const std::string& token_hash, const std::string& email, const std::string& password_hash, const std::string& google_id);
 
     std::optional<MoonPlayer> moon_player(std::int64_t user_id);
     // Creates the player if needed. False if someone else has the name, in any case.

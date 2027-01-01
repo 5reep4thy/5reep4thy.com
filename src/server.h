@@ -16,8 +16,33 @@ using RequestHeader = boost::beast::http::request_header<>;
 using ResponseHeader = boost::beast::http::response_header<>;
 using Request = boost::beast::http::request<boost::beast::http::string_body>;
 using Response = boost::beast::http::response<boost::beast::http::string_body>;
-using FileResponse = boost::beast::http::response<boost::beast::http::file_body>;  // sent straight from disk
-using Reply = std::variant<Response, FileResponse>;
+
+// Content that is read or made piece by piece while it is sent.
+class Source {
+public:
+    virtual ~Source() = default;
+    virtual void next(std::string& piece) = 0;  // replaces what is in `piece`; throws if it cannot go on
+};
+struct SourceBody {
+    struct value_type {
+        std::unique_ptr<Source> source;
+        std::uint64_t left = 0;  // in bytes
+    };
+    class writer {
+    public:
+        using const_buffers_type = boost::asio::const_buffer;
+        template <bool isRequest, class Fields>
+        writer(boost::beast::http::header<isRequest, Fields>&, value_type& body) : body_(body) {}
+        void init(boost::beast::error_code& error) { error = {}; }
+        boost::optional<std::pair<const_buffers_type, bool>> get(boost::beast::error_code& error);
+
+    private:
+        value_type& body_;
+        std::string piece_;
+    };
+};
+using StreamResponse = boost::beast::http::response<SourceBody>;
+using Reply = std::variant<Response, StreamResponse>;
 
 // How to store the body of a PUT request, which goes straight to disk.
 struct Upload {

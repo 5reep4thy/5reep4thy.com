@@ -4,13 +4,11 @@ export const keyOf = (names) => names.map(encodeURIComponent).join("/");
 export const namesOf = (key) => (key ? key.split("/").map(decodeURIComponent) : []);
 export const urlOf = (names) => "/api/files/" + keyOf(names);
 
-// method GET lists a folder; for the others see files_api.h.
-export async function request(method, names, { folder = false, to } = {}) {
+// `path` is under /api/. With a body it is a POST, unless told otherwise.
+export async function call(path, { body, method = body === undefined ? "GET" : "POST" } = {}) {
   let response;
   try {
-    response = await fetch(urlOf(names) + (folder && names.length ? "/" : ""), {
-      method, headers: { "X-Site": "1" }, body: to && JSON.stringify({ to: keyOf(to) }),
-    });
+    response = await fetch("/api/" + path, { method, headers: { "X-Site": "1" }, body: body && JSON.stringify(body) });
   } catch {
     throw new Error("Cannot reach the server. Check your connection and try again.");
   }
@@ -19,6 +17,10 @@ export async function request(method, names, { folder = false, to } = {}) {
   if (!response.ok) throw new Error(data.error ?? "Something went wrong on the server. Try again.");
   return data;
 }
+
+// method GET lists a folder; for the others see files_api.h.
+export const request = (method, names, { folder = false, to } = {}) =>
+  call("files/" + keyOf(names) + (folder && names.length ? "/" : ""), { method, body: to && { to: keyOf(to) } });
 
 export function element(tag, className, text) {
   const node = document.createElement(tag);

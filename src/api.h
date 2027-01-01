@@ -22,6 +22,8 @@ std::string cookie(const RequestHeader& req, std::string_view name);  // empty i
 
 std::optional<std::string> percent_decode(std::string_view text);
 std::string percent_encode(std::string_view text);
+std::string query_field(std::string_view target, std::string_view name);  // decoded; empty if there is none
+bool has_query(std::string_view target, std::string_view name);  // such as ?name
 
 // One line in the service's log, which adds the time. Never pass a password or a token,
 // nor text from a visitor that could contain a line break.

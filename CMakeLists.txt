@@ -49,6 +49,7 @@ add_executable(${PROJECT_NAME}
   src/google.cpp
   src/files_api.cpp
   src/releases.cpp
+  src/sending.cpp
   src/photos_api.cpp
   src/moon.cpp
   src/api.cpp

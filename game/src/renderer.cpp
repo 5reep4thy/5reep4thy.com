@@ -2,6 +2,7 @@
 
 #include "shaders.h"
 
+#include <cave.h>
 #include <world.h>
 
 #include <emscripten/html5.h>
@@ -252,6 +253,8 @@ void Renderer::resize() {
     }
 }
 
+bool Renderer::underground() const { return eye_.y < cave::kTop; }
+
 void Renderer::begin(Vec3 eye, Vec3 ahead, float zoom) {
     resize();
     eye_ = eye, ahead_ = normalize(ahead), zoom_ = zoom;
@@ -337,6 +340,7 @@ void Renderer::draw_shadows(const Terrain& terrain) {
 void Renderer::set_light(const Program& p) const {
     p.set("sun", sun_);
     p.set("earth", earth_);
+    p.set("day", underground() ? 0.0f : 1.0f);
     p.set("camera", eye_);
     glUniformMatrix4fv(p.at("cascade"), 3, GL_FALSE, cascades_[0].m);
     p.set("cascadeEnd", shadow_ends_);
@@ -417,7 +421,7 @@ void Renderer::draw_puffs(float dt) {
         p.age += dt;
         if (p.falls) p.speed.y -= world::kGravity * dt;
         p.at += p.speed * dt;
-        if (p.falls && p.speed.y < 0 && p.at.y < world::ground(p.at.x, p.at.z, 1).height) p.age = p.life;
+        if (p.falls && p.speed.y < 0 && p.at.y < (p.at.y < cave::kTop ? cave::at(p.at.x, p.at.z).floor : world::ground(p.at.x, p.at.z, 1).height)) p.age = p.life;
         if (p.age >= p.life) continue;
         const float t = p.age / p.life;
         const Vec3 at = p.at - eye_;
@@ -442,8 +446,9 @@ void Renderer::end(const Terrain& terrain, float dt, double time, float faint) {
     glDepthFunc(GL_LEQUAL);
     glDisable(GL_BLEND);
     glDisable(GL_CULL_FACE);
+    const bool below = underground();
     update_tracks();
-    draw_shadows(terrain);
+    if (!below) draw_shadows(terrain);
 
     glBindFramebuffer(GL_FRAMEBUFFER, sharp_frame_);
     glViewport(0, 0, width_, height_);
@@ -462,7 +467,7 @@ void Renderer::end(const Terrain& terrain, float dt, double time, float faint) {
     ground_.set("view", view_), ground_.set("bend", bend_);
     set_light(ground_);
     ground_.set("trackArea", track_x_, track_z_, kTrackCells * kTrackCell, 1.0f / static_cast<float>(track_size_));
-    terrain.draw(ground_, frustum, eye_, true, bend_);
+    if (!below) terrain.draw(ground_, frustum, eye_, true, bend_);
 
     glBindVertexArray(empty_);
     glDepthMask(GL_FALSE);
@@ -470,13 +475,13 @@ void Renderer::end(const Terrain& terrain, float dt, double time, float faint) {
     sky_.set("right", right_), sky_.set("up", up_), sky_.set("ahead", ahead_);
     sky_.set("slope", static_cast<float>(width_) / static_cast<float>(height_) / zoom_, 1 / zoom_);
     sky_.set("sun", sun_), sky_.set("earth", earth_), sky_.set("time", static_cast<float>(time));
-    glDrawArrays(GL_TRIANGLES, 0, 3);
+    if (!below) glDrawArrays(GL_TRIANGLES, 0, 3);
     glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE);
     star_.use();
     star_.set("view", view_), star_.set("earth", earth_), star_.set("dpr", dpr_);
     glBindVertexArray(stars_);
-    glDrawArrays(GL_POINTS, 0, 5200);
+    if (!below) glDrawArrays(GL_POINTS, 0, 5200);
     glBindVertexArray(empty_);
     beam_.use();
     beam_.set("view", view_);

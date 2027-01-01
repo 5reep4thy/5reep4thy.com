@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
@@ -307,6 +307,127 @@ test("files: folders can be made, renamed, moved and deleted, replacing nothing"
   assert.ok(readdirSync(data).includes("accounts.db"), "what a link points to must survive");
   await logged(`folder deleted: "crate" with 4 items by ${email}`);
 });
+test("files: a download goes on where it broke off, unless the file changed", async () => {
+  const body = randomBytes(300_000);
+  assert.equal((await files(a, "part.bin", { method: "PUT", body })).status, 201);
+  const whole = await files(a, "part.bin"), etag = whole.headers.get("etag");
+  assert.equal(whole.headers.get("accept-ranges"), "bytes");
+  await whole.arrayBuffer();
+  const part = (range, more = {}) => files(a, "part.bin", { headers: { Range: range, ...more } });
+  for (const [range, from, to] of [["bytes=200000-", 200000, 300000], ["bytes=5-9", 5, 10], ["bytes=-7", 299993, 300000], ["bytes=299999-999999", 299999, 300000]]) {
+    const got = await part(range, { "If-Range": etag });
+    assert.equal(got.status, 206, range);
+    assert.equal(got.headers.get("content-range"), `bytes ${from}-${to - 1}/300000`);
+    assert.ok(body.subarray(from, to).equals(Buffer.from(await got.arrayBuffer())), range);
+  }
+  const past = await part("bytes=300000-");
+  assert.deepEqual([past.status, past.headers.get("content-range")], [416, "bytes */300000"]);
+  for (const odd of ["bytes=9-5", "bytes=a-b", "lines=1-2", "bytes=1-2,4-5"]) {
+    const got = await part(odd);
+    assert.equal(got.status, 200, odd);
+    assert.equal((await got.arrayBuffer()).byteLength, 300_000);
+  }
+  await files(a, "part.bin", { method: "DELETE" });
+  const other = randomBytes(300_000);
+  await files(a, "part.bin", { method: "PUT", body: other });
+  const again = await part("bytes=200000-", { "If-Range": etag });
+  assert.equal(again.status, 200, "never half of one file and half of another");
+  assert.ok(other.equals(Buffer.from(await again.arrayBuffer())));
+  await files(a, "part.bin", { method: "DELETE" });
+  await files(a, "empty.txt", { method: "PUT", body: "" });
+  const empty = await files(a, "empty.txt");
+  assert.deepEqual([empty.status, empty.headers.get("content-length"), await empty.text()], [200, "0", ""]);
+  await files(a, "empty.txt", { method: "DELETE" });
+});
+test("files: only kinds that cannot run anything are shown", async () => {
+  for (const [name, kind, type] of [["v.PNG", "image", "image/png"], ["v.pdf", "pdf", "application/pdf"], ["v.html", "text", "text/plain; charset=utf-8"],
+    ["v.js", "text", "text/plain; charset=utf-8"], ["v.svg"], ["v.xhtml"], ["v"], ["v.exe"]]) {
+    await files(a, name, { method: "PUT", body: "<script>1</script>" });
+    const entry = (await (await files(a, "")).json()).entries.find((e) => e.name === name), got = await files(a, name + "?view");
+    assert.equal(entry.kind, kind, name);
+    assert.equal(got.status, kind ? 200 : 400, name);
+    if (kind) assert.deepEqual([got.headers.get("content-type"), got.headers.get("content-disposition")], [type, null]);
+    assert.equal(got.headers.get("x-content-type-options"), "nosniff");
+    assert.match((await files(a, name)).headers.get("content-disposition"), /^attachment/);
+    await files(a, name, { method: "DELETE" });
+  }
+});
+test("files: search and a folder as a zip leave out links and hidden files", async () => {
+  mkdirSync(join(folder, "trip/Deep dïr/empty"), { recursive: true });
+  const photo = randomBytes(400_000);
+  writeFileSync(join(folder, "trip/Beach Photo.jpg"), photo);
+  writeFileSync(join(folder, "trip/Deep dïr/photo notes.txt"), "sand");
+  writeFileSync(join(folder, "trip/.photo secret"), "x");
+  mkdirSync(join(folder, "trip/.hidden"));
+  writeFileSync(join(folder, "trip/.hidden/photo.jpg"), "x");
+  writeFileSync(join(data, "outside-photo.txt"), "secret");
+  symlinkSync(join(data, "outside-photo.txt"), join(folder, "trip/photo link"));
+  symlinkSync(data, join(folder, "trip/photos link"));
+  const find = async (words) => (await (await files(a, "?search=" + encodeURIComponent(words))).json()).entries.map((e) => e.path).sort();
+  assert.deepEqual(await find("PHOTO"), ["trip/Beach Photo.jpg", "trip/Deep dïr/photo notes.txt"]);
+  assert.deepEqual(await find("notes  photo"), ["trip/Deep dïr/photo notes.txt"]);
+  assert.deepEqual(await find("deep"), ["trip/Deep dïr"]);
+  assert.deepEqual(await find("nothing like it"), []);
+  assert.equal((await files(browser(), "?search=photo")).status, 401);
+  assert.equal((await files(browser(), "trip/?zip")).status, 401);
+
+  const got = await files(a, "trip/?zip"), bytes = Buffer.from(await got.arrayBuffer()), zip = join(data, "trip.zip"), out = join(data, "unzipped");
+  assert.equal(got.headers.get("content-type"), "application/zip");
+  assert.equal(Number(got.headers.get("content-length")), bytes.length);
+  writeFileSync(zip, bytes);
+  // Python's reader checks the checksums and the list.
+  const read = spawnSync("python3", ["-I", "-c", "import sys,zipfile;z=zipfile.ZipFile(sys.argv[1]);assert z.testzip() is None;print('\\n'.join(sorted(z.namelist())));z.extractall(sys.argv[2])", zip, out],
+    { encoding: "utf8", env: { ...process.env, PYTHONIOENCODING: "utf-8" } });
+  assert.equal(read.status, 0, read.stderr);
+  assert.deepEqual(read.stdout.trim().split("\n").sort(), ["trip/", "trip/Beach Photo.jpg", "trip/Deep dïr/", "trip/Deep dïr/empty/", "trip/Deep dïr/photo notes.txt"].sort());
+  assert.ok(photo.equals(readFileSync(join(out, "trip/Beach Photo.jpg"))));
+  await files(a, "trip/", { method: "DELETE" });
+  assert.ok(existsSync(join(data, "outside-photo.txt")));
+});
+test("share links: one file, for anyone who has the link, until it ends", async () => {
+  const share = (path, days = 7, who = a) => who.call("shares", { path, days });
+  const shared = (token, rest = "", init) => fetch(`${SITE}/api/shared/${token}${rest}`, init);
+  await files(a, "box/", { method: "POST" });
+  await files(a, "box/note.txt", { method: "PUT", body: "hello there" });
+  await files(a, "box/private.txt", { method: "PUT", body: "private" });
+  assert.equal((await share("box/note.txt", 7, browser())).status, 401);
+  for (const [path, days, status] of [["box", 7, 404], ["box/none", 7, 404], ["../site.db", 7, 404], ["box/note.txt", 0, 400], ["box/note.txt", 31, 400]])
+    assert.equal((await share(path, days)).status, status, path + days);
+  const { token } = await share("box/note.txt");
+  assert.match(token, /^[0-9a-f]{32}$/);
+
+  const about = await (await shared(token)).json();
+  assert.deepEqual([about.name, about.size, about.kind], ["note.txt", 11, "text"]);
+  assert.ok(!JSON.stringify(about).includes("box"), "not where it is");
+  assert.equal(await (await shared(token, "/file")).text(), "hello there");
+  assert.equal(await (await shared(token, "/file", { headers: { Range: "bytes=6-" } })).text(), "there");
+  assert.equal((await shared(token, "/file?view")).headers.get("content-type"), "text/plain; charset=utf-8");
+  for (const rest of ["/private.txt", "/file%2F..%2Fprivate.txt", "/file/private.txt"]) assert.equal((await shared(token, rest)).status, 404, rest);
+  assert.equal((await shared("0".repeat(32))).status, 404);
+
+  // It follows the file when that moves, also with its folder, but never shows another in its place.
+  await files(a, "box/note.txt", { method: "POST", body: JSON.stringify({ to: "box/letter.txt" }) });
+  await files(a, "box", { method: "POST", body: JSON.stringify({ to: "chest" }) });
+  assert.equal((await (await shared(token)).json()).name, "letter.txt");
+  const list = await a.call("shares");
+  assert.deepEqual(list.links.map((l) => [l.path, l.mine]), [["chest/letter.txt", true]]);
+  assert.ok(!JSON.stringify(list).includes(token));
+  rmSync(join(folder, "chest/letter.txt"));
+  writeFileSync(join(folder, "chest/letter.txt"), "another one");
+  assert.equal((await shared(token)).status, 404);
+
+  const second = await share("chest/letter.txt", 1);
+  assert.equal((await shared(second.token)).status, 200);
+  const { links } = await d.call("shares");
+  assert.equal((await d.call("shares/end", { id: links[0].id })).status, 200, "anyone with an account");
+  assert.equal((await shared(second.token)).status, 404);
+  const third = await share("chest/letter.txt", 1);
+  await files(a, "chest/", { method: "DELETE" });
+  assert.equal((await shared(third.token)).status, 404);
+  assert.equal((await a.call("shares")).links.length, 0);
+  await logged('shared file downloaded: "box/note.txt" from 127.0.0.1');
+  for (const one of [token, second.token, third.token]) assert.ok(!log.includes(one));
+});
 test("files: an interrupted upload leaves nothing behind", async () => {
   const partial = () => readdirSync(folder).filter((name) => name.startsWith(".uploading-")).length;
   const until = async (done) => { for (let i = 0; i < 100 && !done(); i++) await new Promise((r) => setTimeout(r, 20)); assert.ok(done()); };
@@ -498,6 +619,42 @@ test("admin page: only for the root admin, whose email nobody else can take", as
   await stop();
   await start();
   assert.equal((await a.call("session")).root, false);
+});
+test("invites: one account each, also while signing up is closed", async () => {
+  const boss = "boss@example.com", root = browser();
+  assert.equal(admin(["add-user", boss], `${password}\n${password}\n`).status, 0);
+  await stop();
+  await start({ SITE_ROOT_ADMIN: boss, SITE_SIGNUP: "closed" });
+  assert.equal((await root.call("login", { email: boss, password })).status, 200);
+  assert.equal((await a.call("admin/invite", { note: "", days: 7 })).status, 403);
+  for (const days of [0, 31, "7"]) assert.equal((await root.call("admin/invite", { note: "", days })).status, 400);
+  const { token } = await root.call("admin/invite", { note: "Asha", days: 7 });
+  const spare = await root.call("admin/invite", { note: "Ravi", days: 1 });
+  const shown = await root.call("admin/overview");
+  assert.deepEqual(shown.invites.map((i) => i.note), ["Ravi", "Asha"]);
+  assert.ok(!JSON.stringify(shown).includes(token));
+
+  const accept = (who, email, use = token, secret = password) => who.call("invite/accept", { token: use, email, password: secret });
+  assert.equal((await browser().call("signup", { email: "asha@example.com", password })).status, 403);
+  assert.equal((await browser().call("invite", { token })).passwords, true);
+  for (const bad of ["", "0".repeat(32), token.toUpperCase() + "0"]) assert.equal((await accept(browser(), "asha@example.com", bad)).status, 404);
+  assert.equal((await accept(browser(), "asha@example.com", token, "short")).status, 400);
+  for (const taken of [email, boss]) assert.equal((await accept(browser(), taken)).status, 409);
+  // None of those used it up. Of two at once, one gets in.
+  const both = [browser(), browser()], answers = await Promise.all(both.map((who, i) => accept(who, `asha${i}@example.com`)));
+  assert.deepEqual(answers.map((r) => r.status).sort(), [201, 404]);
+  assert.equal((await both[answers.findIndex((r) => r.status === 201)].call("session")).signedIn, true);
+  assert.equal((await browser().call("invite", { token })).status, 404);
+
+  assert.equal((await root.call("admin/invite-end", { id: shown.invites[0].id })).status, 200);
+  assert.equal((await accept(browser(), "ravi@example.com", spare.token)).status, 404);
+  assert.equal((await root.call("admin/overview")).invites.length, 0);
+  await logged(`invite made for "Asha" by ${boss} from 127.0.0.1`);
+  for (const one of [token, spare.token]) assert.ok(!log.includes(one));
+  for (const i of [0, 1]) admin(["delete-user", `asha${i}@example.com`]);
+  assert.equal(admin(["delete-user", boss]).status, 0);
+  await stop();
+  await start();
 });
 test("guessing is limited per email, also in parallel, without blocking others", async () => {
   const target = "target@example.com";

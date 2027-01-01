@@ -59,9 +59,9 @@ export async function account(SITE, name) {
 }
 
 // A small WebSocket client, as Node 18 has none. Resolves to the HTTP status if it is refused.
-export function open({ SITE, cookie }, { origin = SITE, version = 4 } = {}) {
+export function open({ SITE, cookie }, { origin = SITE, version = 5 } = {}) {
   const PORT = Number(new URL(SITE).port);
-  const p = { x: 0, y: 0, z: 0, orbit: 0, health: 100, aliens: new Map(), shots: [], sos: [], built: [], code: null, shift: null, id: 0, crew: [], people: new Map(), rovers: new Map(), tasks: [], chats: [], events: [], voices: [], earned: [], bearings: null, things: [], used: [], ball: null, pings: [], found: 0, placed: 0, goodbye: null, closed: false, snapshots: 0, working: [0, 0] };
+  const p = { x: 0, y: 0, z: 0, orbit: 0, health: 100, aliens: new Map(), shots: [], sos: [], built: [], code: null, shift: null, id: 0, crew: [], people: new Map(), rovers: new Map(), tasks: [], chats: [], events: [], voices: [], earned: [], bearings: null, things: [], used: [], ball: null, cave: false, open: false, caveThings: [], caveUsed: [], signal: null, pings: [], found: 0, placed: 0, goodbye: null, closed: false, snapshots: 0, working: [0, 0] };
   return new Promise((resolve, reject) => {
     const socket = connect(PORT, "127.0.0.1", () => socket.write(`GET /api/moon/play HTTP/1.1\r\nHost: 127.0.0.1:${PORT}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n`
       + `Sec-WebSocket-Key: ${randomBytes(16).toString("base64")}\r\nSec-WebSocket-Version: 13\r\n${origin ? `Origin: ${origin}\r\n` : ""}Cookie: ${cookie}\r\n\r\n`));
@@ -113,7 +113,7 @@ export function open({ SITE, cookie }, { origin = SITE, version = 4 } = {}) {
             items: Array.from({ length: u8() }, () => ({ x: f32(), y: f32(), z: f32(), done: u8(), holder: u8() })) })); break;
         case 5: p.chats.push([u8(), text()]); break;
         case 6: p.events.push([u8(), u8(), u8()]); break;
-        case 7: p.x = f32(); p.y = f32(); p.z = f32(); p.orbit = u8(); p.placed++; break;
+        case 7: p.x = f32(); p.y = f32(); p.z = f32(); { const where = u8(); p.orbit = where === 1 ? 1 : 0; p.cave = where === 2; } p.placed++; break;
         case 8: p.pings.push([u8(), f32(), f32()]); break;
         case 9: p.goodbye = text(); break;
         case 10: p.shots.push({ id: u8(), hit: u8(), x: f32(), y: f32(), z: f32() }); break;
@@ -127,6 +127,9 @@ export function open({ SITE, cookie }, { origin = SITE, version = 4 } = {}) {
         case 18: p.things = Array.from({ length: u8() }, u8); break;
         case 19: p.used.push([u8(), u8(), u8()]); break;
         case 20: p.ball = Array.from({ length: 6 }, f32); break;
+        case 21: p.open = !!u8(); p.caveThings = Array.from({ length: u8() }, u8); break;
+        case 22: p.caveUsed.push([u8(), u8()]); break;
+        case 23: p.signal = { base: !!u8(), linked: u32() }; break;
       }
       assert.equal(at <= b.length, true, "short message " + b[0]);
     };

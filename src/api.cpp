@@ -73,6 +73,24 @@ std::string percent_encode(std::string_view text) {
     return out;
 }
 
+std::string query_field(std::string_view target, std::string_view name) {
+    const auto start = target.find('?');
+    auto query = start == std::string_view::npos ? std::string_view{} : target.substr(start + 1);
+    while (!query.empty()) {
+        const auto end = query.find('&');
+        const auto pair = query.substr(0, end);
+        query = end == std::string_view::npos ? std::string_view{} : query.substr(end + 1);
+        if (pair.size() > name.size() && pair.starts_with(name) && pair[name.size()] == '=')
+            return percent_decode(pair.substr(name.size() + 1)).value_or("");
+    }
+    return {};
+}
+
+bool has_query(std::string_view target, std::string_view name) {
+    const auto start = target.find('?');
+    return start != std::string_view::npos && target.substr(start + 1) == name;
+}
+
 namespace {
 
 constexpr std::size_t kKeptLines = 200;

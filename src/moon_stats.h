@@ -23,6 +23,9 @@ enum class Stat {
     apart_tasks,  // the missions for two places at once
     shifts,
     metres,       // at the wheel of a rover
+    descents,     // into the tunnels
+    crystals,
+    hearts,       // visits to the one down there
 };
 
 struct Achievement {
@@ -50,6 +53,9 @@ inline constexpr std::array kAchievements{
     Achievement{Stat::nests, 1, "Nest breaker", "Destroy a nest"},
     Achievement{Stat::dockings, 1, "Soft touch", "Dock a rocket with the station"},
     Achievement{Stat::orbit_tasks, 5, "Station crew", "Finish 5 tasks at the station"},
+    Achievement{Stat::descents, 1, "Into the dark", "Take the lift down into the tunnels"},
+    Achievement{Stat::crystals, 20, "Glimmer", "Be in touch when 20 crystals are found in the tunnels"},
+    Achievement{Stat::hearts, 1, "Heart of the Moon", "Find what is at the end of the tunnels"},
 };
 
 inline std::int64_t count(const MoonPlayer& player, const std::map<int, std::int64_t>& stats, Stat stat) {

@@ -12,9 +12,9 @@
 
 namespace protocol {
 
-// Raise this when anything below, in world.h or in station.h changes, so that a page left open from
+// Raise this when anything below, in world.h, station.h or cave.h changes, so that a page left open from
 // before an update is told to reload.
-inline constexpr std::uint8_t kVersion = 4;
+inline constexpr std::uint8_t kVersion = 5;
 
 inline constexpr int kMaxPlayers = 32;
 inline constexpr int kSeats = 4;
@@ -56,7 +56,8 @@ enum class ToServer : std::uint8_t {
     voice,   // kVoiceSize bytes of speech
     radio,   // u8 1 to talk to everyone + 2 to hear everyone, u32 who else to talk to, u32 who to hear, or
              // whom not to when hearing everyone. One bit for each player, the lowest for id 1
-    use,     // u8 thing at the station, or station::kBall, which goes where the player looks
+    use,     // u8 thing at the station, or station::kBall, which goes where the player looks. In the tunnels or
+             // at the lift down to them, one of cave::kThings
 };
 enum class ToClient : std::uint8_t {
     welcome = 1,  // u8 your id, u16 found (one bit per landmark)
@@ -68,7 +69,7 @@ enum class ToClient : std::uint8_t {
                   // u8 items, items * (f32 x, y, z, u8 done, u8 who carries it)
     chat,         // u8 id (0 is the base), text
     event,        // Event, u8 player, u8 which
-    place,        // f32 x, y, z, u8 1 at the station: you are here, whatever you thought
+    place,        // f32 x, y, z, u8 1 at the station, 2 in the tunnels: you are here, whatever you thought
     ping,         // u8 id, f32 x, f32 z
     goodbye,      // text; the connection closes next
     shot,         // u8 id, u8 hit, f32 x, y, z
@@ -83,6 +84,9 @@ enum class ToClient : std::uint8_t {
     things,       // u8 n, n * u8 state: of station::kThings
     used,         // u8 id, u8 thing, u8 state. Of the ball: 0 is a throw, 1 and 2 a goal at -x or +x
     ball,         // f32 x, y, z, then how fast, in m/s: f32 x, y, z
+    cave,         // u8 1 if the door is open, u8 n, n * u8 1 if on or taken: of cave::kThings
+    cave_used,    // u8 id, u8 thing: to those in touch with whoever it was
+    signal,       // u8 1 if the base is in reach, u32 who else is, one bit each as in ToServer::radio
 };
 enum class Event : std::uint8_t {
     task_done = 1, level_up, found, sample, loaded,

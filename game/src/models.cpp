@@ -1,5 +1,6 @@
 #include "models.h"
 
+#include <cave.h>
 #include <station.h>
 #include <world.h>
 
@@ -33,6 +34,35 @@ void Shape::sheet(int across, int along, F surface) {
         for (std::uint32_t i = 0; i < static_cast<std::uint32_t>(across); ++i) {
             const std::uint32_t a = first + j * w + i;
             for (const auto v : {a, a + w, a + 1, a + 1, a + w, a + w + 1}) indices.push_back(v);
+        }
+}
+
+// Two sheets over the same grid, which meet where the rock begins.
+void Shape::rock_faces() {
+    constexpr int across = static_cast<int>(cave::kWide), down = static_cast<int>(cave::kLong);
+    constexpr float e = 0.4f;
+    std::vector<int> made(static_cast<std::size_t>((across + 1) * (down + 1)), -1);
+    std::vector<float> inside(made.size());
+    const auto cell = [](int i, int j) { return static_cast<std::size_t>(j * (across + 1) + i); };
+    for (int j = 0; j <= down; ++j)
+        for (int i = 0; i <= across; ++i) inside[cell(i, j)] = cave::at(cave::kWest + static_cast<float>(i), cave::kNorth + static_cast<float>(j)).inside;
+    const auto corner = [&](int i, int j) {
+        int& at = made[cell(i, j)];
+        if (at >= 0) return static_cast<std::uint32_t>(at);
+        const float x = cave::kWest + static_cast<float>(i), z = cave::kNorth + static_cast<float>(j);
+        const auto h = cave::at(x, z), x1 = cave::at(x - e, z), x2 = cave::at(x + e, z), z1 = cave::at(x, z - e), z2 = cave::at(x, z + e);
+        const float px = x - cave::kStart.x, pz = z - cave::kStart.z, sunk = h.inside > 0 ? 0 : 0.5f;
+        const float tone = 0.34f + 0.07f * world::noise(x / 9, z / 9, 65);
+        paint = {tone * 1.04f, tone, tone * 0.95f, 0, 1, 0, false, true};
+        at = vertex({px, h.floor - cave::kDeep, pz}, normalize({x1.floor - x2.floor, 2 * e, z1.floor - z2.floor}));
+        vertex({px, h.roof - cave::kDeep - sunk, pz}, normalize({x2.roof - x1.roof, -2 * e, z2.roof - z1.roof}));
+        return static_cast<std::uint32_t>(at);
+    };
+    for (int j = 0; j < down; ++j)
+        for (int i = 0; i < across; ++i) {
+            if (std::max({inside[cell(i, j)], inside[cell(i + 1, j)], inside[cell(i, j + 1)], inside[cell(i + 1, j + 1)]}) <= 0) continue;
+            const std::uint32_t a = corner(i, j), b = corner(i + 1, j), c = corner(i, j + 1), d = corner(i + 1, j + 1);
+            for (const auto v : {a, c, b, b, c, d, a + 1, b + 1, c + 1, b + 1, d + 1, c + 1}) indices.push_back(v);
         }
 }
 
@@ -1001,6 +1031,34 @@ Shape build(Id id) {
             break;
         case bell: s.with({1, 1, 1, 0.3f, 0.2f, 0.25f, true}).put(move(spot(0, -0.75f, 0))).tube(0.11f, 0.11f, 1.5f, 18); break;
 
+        case cavern: s.rock_faces(); break;
+        case lift:
+            s.with(kGrey).put({}).tube(2.3f, 2.2f, 0.12f, 32);
+            s.with(kDark).put(move(spot(0, 0.12f, 0))).tube(1.9f, 1.9f, 0.02f, 32);
+            for (int i = 0; i < 4; ++i) {
+                const float a = kPi / 4 + static_cast<float>(i) * kPi / 2, x = 2 * std::cos(a), z = 2 * std::sin(a);
+                s.with(kSteel).put({}).beam(spot(x, 0, z), spot(x, 3.4f, z), 0.07f);
+                s.with(kGlow).put(move(spot(x, 1.4f, z))).tube(0.1f, 0.1f, 0.5f, 10);
+            }
+            s.with(kSteel).put(move(spot(0, 3.4f, 0))).ring(2, 0.09f, 32, 6);
+            s.with(kGrey).put(move(spot(0, 3.4f, 0))).tube(2.1f, 0.7f, 0.5f, 24);
+            s.with(kWarm).put(move(spot(0, 3.34f, 0))).tube(0.7f, 0.7f, 0.05f, 24);
+            break;
+        case post:
+            s.with(kGrey).put({}).tube(0.38f, 0.22f, 0.3f, 14);
+            s.with(kSteel).put({}).beam(spot(0, 0, 0), spot(0, 2.4f, 0), 0.05f);
+            s.with(kDark).put(move(spot(0, 1.25f, 0.1f))).box(spot(0.16f, 0.2f, 0.08f), 0.02f);
+            s.with(kGlow).put(move(spot(0, 1.28f, 0.19f))).box(spot(0.1f, 0.06f, 0.01f), 0.005f);
+            s.with(kGlow).put(move(spot(0, 2.5f, 0))).ball(spot(0.17f, 0.17f, 0.17f), 14);
+            s.with(kSteel).put({}).beam(spot(0, 2.4f, 0), spot(0.35f, 3.1f, 0), 0.015f, 6);
+            break;
+        case slab:  // across the way, which goes along z
+            s.with(kGrey).put(move(spot(0, 3.5f, 0))).box(spot(7.5f, 4.4f, 0.3f), 0.08f);
+            for (const float side : {-1.0f, 1.0f}) {
+                s.with(kDark).put(move(spot(0, 1.6f, side * 0.31f))).box(spot(2.6f, 1.3f, 0.03f), 0.02f);
+                s.with(kGlow).put(move(spot(0, 3.2f, side * 0.33f))).box(spot(1.6f, 0.07f, 0.03f), 0.02f);
+            }
+            break;
         case lander: lander_shape(s); break;
         case probe:
             s.with(kFoil).put(move(spot(0, 0.5f, 0)) * turn_z(0.6f) * turn_x(0.3f)).box(spot(0.8f, 0.7f, 0.8f), 0.08f);

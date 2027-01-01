@@ -1,6 +1,7 @@
 #include "releases.h"
 
 #include "api.h"
+#include "sending.h"
 
 #include <algorithm>
 #include <fstream>
@@ -118,15 +119,9 @@ Reply Releases::download(const Request& req, std::string_view path) const {
     const auto details = release(app, version);
     if (!details || details->at("file").get_string() != file) return missing();
 
-    FileResponse res{http::status::ok, 11};
-    boost::beast::error_code ec;
-    res.body().open((root_ / app / version / file).c_str(), boost::beast::file_mode::scan, ec);
-    if (ec) return missing();
     // Phones offer to install a file only if it has this type.
-    res.set(http::field::content_type,
-            file.ends_with(".apk") ? "application/vnd.android.package-archive" : "application/octet-stream");
-    res.set(http::field::content_disposition, "attachment; filename=\"" + file + '"');
-    res.set(http::field::cache_control, "no-cache");
-    res.content_length(res.body().size());
-    return res;
+    auto reply = sending::file(req, root_ / app / version / file,
+                               {file.ends_with(".apk") ? "application/vnd.android.package-archive" : "application/octet-stream", file, "no-cache"});
+    const auto* failed = std::get_if<Response>(&reply);
+    return failed && failed->result() == http::status::not_found ? missing() : std::move(reply);
 }

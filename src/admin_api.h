@@ -13,6 +13,8 @@
 // machine names in SITE_ROOT_ADMIN. The other admins can only use the photo server's switch.
 //   GET   overview  everyone with an account, how the server is doing and its last log lines
 //   POST  add       {"email"} creates an account; answers with its first password
+//   POST  invite    {"note", "days"} makes a link with which one person can make an account
+//   POST  invite-end  {"id"}
 //   POST  password  {"id"} sets a new password and signs them out; answers with the password
 //   POST  sign-out  {"id"} signs them out everywhere
 //   POST  admin     {"id", "on"} lets them use the photo server's switch, or not

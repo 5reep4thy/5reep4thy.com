@@ -10,12 +10,13 @@ precision highp float; precision highp int; precision highp sampler2DArrayShadow
 // Sunlight, its shadows, and the lamps. The near shadows come from three shadow maps; the
 // long ones of hills from a map of how high the shadow reaches at each place.
 inline constexpr const char* kLight = R"(
-uniform vec3 sun, camera, earth;
+uniform vec3 sun, camera, earth; uniform float day;  // 0 underground
 uniform mat4 cascade[3]; uniform vec3 cascadeEnd, cascadeTexel;
 uniform sampler2DArrayShadow shadows; uniform sampler2D farShadow; uniform float worldSize;
 uniform int lamps; uniform vec3 lampAt[6], lampTo[6], lampColor[6]; uniform vec2 lampShape[6];
 float hash2(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 float sunlight(vec3 at, vec3 normal) {
+  if (day < 0.5) return 0.0;
   vec3 world = at + camera;
   float reach = texture(farShadow, world.xz / worldSize + 0.5).r;
   float light = smoothstep(-1.6, 1.2, world.y - reach);
@@ -48,7 +49,7 @@ vec3 dust(vec3 albedo, vec3 normal, vec3 view, float light, vec3 at) {
   float phase = 0.72 + 0.55 * exp(-g * 2.2) + 0.5 * exp(-g * 14.0);
   float lit = mix(up, 1.6 * up / (up + out_ + 0.12), 0.45) * phase * light;
   vec3 fill = vec3(0.045, 0.056, 0.08) * (0.55 + 0.45 * max(dot(normal, earth), 0.0)) + vec3(0.02, 0.018, 0.016) * (0.5 - 0.5 * normal.y);
-  return albedo * (vec3(4.5, 4.33, 4.08) * lit + fill * 2.2 + lamplight(at, normal));
+  return albedo * (vec3(4.5, 4.33, 4.08) * lit + fill * mix(0.045, 2.2, day) + lamplight(at, normal));
 }
 )";
 
@@ -138,8 +139,8 @@ void main() {
   float down = smoothstep(0.05 + rough * 0.6, -0.12 - rough * 0.6, r.y);
   vec3 mirror = vec3(0.52, 0.5, 0.47) * down * (0.75 + 0.35 * dot(r.xz, sun.xz)) + vec3(0.25, 0.4, 0.8) * smoothstep(0.985, 0.995, dot(r, earth)) * (1.0 - rough);
   vec3 bounce = vec3(0.21, 0.2, 0.19) * (0.5 - 0.5 * normal.y) + vec3(0.05, 0.062, 0.088);
-  vec3 lit = vPaint * (1.0 - metal) * (vec3(2.75, 2.66, 2.52) * up * light + bounce + lamplight(vAt, normal))
-    + fresnel * min(shape, 40.0) * up * light * 5.0 + mirror * edge;
+  vec3 lit = vPaint * (1.0 - metal) * (vec3(2.75, 2.66, 2.52) * up * light + bounce * mix(0.03, 1.0, day) + lamplight(vAt, normal))
+    + fresnel * min(shape, 40.0) * up * light * 5.0 + mirror * edge * mix(0.02, 1.0, day);
   color = vec4(min(lit, vec3(40.0)) + vPaint * vGlow * 6.0, 1.0);
 })";
 inline constexpr const char* kNothing = "void main() {}";

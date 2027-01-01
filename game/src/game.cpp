@@ -2,6 +2,7 @@
 // are made here. The server only says where the others are and how the tasks are going.
 
 #include "aliens.h"
+#include "cavern.h"
 #include "figures.h"
 #include "jobs.h"
 #include "net.h"
@@ -134,6 +135,7 @@ public:
     void say(const char* text) { net_.send(Writer(ToServer::chat).text(text).take()); }
     void talk(const char* speech) { net_.send(Writer(ToServer::voice).bytes({speech, kVoiceSize}).take()); }
     void set_radio(int flags, std::uint32_t talk_to, std::uint32_t hear) { net_.send(Writer(ToServer::radio).put(static_cast<std::uint8_t>(flags)).put(talk_to).put(hear).take()); }
+    const std::uint8_t* chart() const { return cavern_.chart.data(); }
     void point_at(float x, float z) { net_.send(Writer(ToServer::ping).put(x).put(z).take()); }
 
 private:
@@ -207,6 +209,10 @@ private:
     std::map<int, Alien> aliens_;
     std::map<int, Vec3> loads_;  // of cranes, moved smoothly
     space::Inside inside_;
+    Cavern cavern_;
+    bool cave_ = false;          // down in the tunnels
+    std::uint32_t linked_ = 0;   // whom the radio reaches, a bit each
+    double seen_ = 0;
     int room_ = -1;                              // of the station, as last told to the page
     bool telescope_ = false;
     float telescope_zoom_ = 9, was_yaw_ = 0, was_pitch_ = 0;
@@ -271,8 +277,11 @@ void Game::receive(Reader& in) {
         }
         case ToClient::place: {
             const Vec3 at{in.get<float>(), in.get<float>(), in.get<float>()};
-            const bool orbit = in.get<std::uint8_t>();
+            const int where = in.get<std::uint8_t>();
+            const bool orbit = where == 1;
             if (!in.ok()) break;
+            if (where == 2 && !cave_) cavern_.forget();
+            cave_ = where == 2;
             if (orbit && !orbit_) look_yaw_ = kPi, look_pitch_ = 0;  // out of the hub
             orbit_ = orbit, telescope_ = false;
             me_.at = pivot_ = at;
@@ -341,6 +350,27 @@ void Game::receive(Reader& in) {
             const Vec3 at = ball ? inside_.ball : space::vec(station::at(station::kThings[thing].at));
             tell("used", ",\"id\":" + std::to_string(id) + ",\"use\":" + std::to_string(ball ? 0 : 1 + static_cast<int>(station::kThings[thing].use)) + ",\"which\":" + std::to_string(ball ? 0 : station::kThings[thing].which) +
                              ",\"state\":" + std::to_string(state) + ",\"far\":" + number(length(at - me_.at)));
+            break;
+        }
+        case ToClient::cave: {
+            cavern_.open = in.get<std::uint8_t>();
+            const int n = in.get<std::uint8_t>();
+            for (int i = 0; i < n; ++i) {
+                const auto state = in.get<std::uint8_t>();
+                if (i < cave::kThingCount) cavern_.states[static_cast<std::size_t>(i)] = state;
+            }
+            tell("cave", std::string(",\"open\":") + (cavern_.open ? "true" : "false"));
+            break;
+        }
+        case ToClient::cave_used: {
+            const int id = in.get<std::uint8_t>(), thing = in.get<std::uint8_t>();
+            if (in.ok() && thing < cave::kThingCount) tell("caveUsed", ",\"id\":" + std::to_string(id) + ",\"kind\":" + std::to_string(static_cast<int>(cave::kThings[thing].kind)));
+            break;
+        }
+        case ToClient::signal: {
+            const bool base = in.get<std::uint8_t>();
+            linked_ = in.get<std::uint32_t>();
+            tell("signal", std::string(",\"base\":") + (base ? "true" : "false") + ",\"linked\":" + std::to_string(linked_));
             break;
         }
         case ToClient::ball: {
@@ -539,10 +569,11 @@ void Game::walk(const ui::Input& input, float dt) {
     const float fastest = work_task_ ? 0 : runs ? 6.4f : 3.3f;
     const bool jump = (held & ui::jump) && !down_;
 
-    const float floor = scenery_.floor(me_.at.x, me_.at.z, me_.at.y + kStepHeight);
+    const auto floor_at = [&](float up) { return cave_ ? cave::at(me_.at.x, me_.at.z).floor : scenery_.floor(me_.at.x, me_.at.z, me_.at.y + up); };
+    const float floor = floor_at(kStepHeight);
     const Vec3 normal = normalize({world::height(me_.at.x - 0.4f, me_.at.z) - world::height(me_.at.x + 0.4f, me_.at.z), 0.8f,
                                    world::height(me_.at.x, me_.at.z - 0.4f) - world::height(me_.at.x, me_.at.z + 0.4f)});
-    const bool steep = normal.y < 0.62f && floor <= world::height(me_.at.x, me_.at.z) + 0.01f;
+    const bool steep = !cave_ && normal.y < 0.62f && floor <= world::height(me_.at.x, me_.at.z) + 0.01f;
     if (me_.grounded) {
         const Vec3 target = wish * (fastest * much);
         const float hold = ease(steep ? 1.2f : 7, dt);
@@ -578,8 +609,13 @@ void Game::walk(const ui::Input& input, float dt) {
     held_jump_ = jump ? held_jump_ + dt : 0;
 
     me_.at += Vec3{velocity_.x * dt, velocity_.y * dt, velocity_.z * dt};
-    scenery_.push_out(me_.at, 0.32f, kStepHeight);
-    if (my_rover_ == 0)
+    if (cave_) {
+        cave::push_out(me_.at.x, me_.at.z, cavern_.open);
+        if (const float roof = cave::at(me_.at.x, me_.at.z).roof - 1.95f; me_.at.y > roof) me_.at.y = roof, velocity_.y = std::min(velocity_.y, 0.0f);
+    } else {
+        scenery_.push_out(me_.at, 0.32f, kStepHeight);
+    }
+    if (my_rover_ == 0 && !cave_)
         for (const auto& [id, r] : rovers_) {  // rovers are solid too
             if (station::is_rocket(id)) {
                 const float x = me_.at.x - r.rover.at.x, z = me_.at.z - r.rover.at.z, d = std::hypot(x, z);
@@ -594,7 +630,7 @@ void Game::walk(const ui::Input& input, float dt) {
         }
     if (const float far = std::hypot(me_.at.x, me_.at.z); far > world::kRadius) me_.at.x *= world::kRadius / far, me_.at.z *= world::kRadius / far;
 
-    const float below = scenery_.floor(me_.at.x, me_.at.z, me_.at.y + kStepHeight + 0.3f);
+    const float below = floor_at(kStepHeight + 0.3f);
     if (me_.grounded) {
         // Keep to the ground downhill, but fly off a crest when running at it.
         if (me_.at.y - below > 0.3f + 0.02f * length(velocity_)) me_.grounded = false, velocity_.y = 0;
@@ -671,8 +707,8 @@ void Game::shoot(const ui::Input& input, float dt) {
     const Vec3 ahead = looking(), eye = renderer_.eye();
     const float start = std::max(0.0f, dot(me_.at + Vec3{0, 1.4f, 0} - eye, ahead));
     const Vec3 from = eye + ahead * start;
-    float far = space::reach(from, ahead, kLaserRange);
-    if (!orbit_)
+    float far = cave_ ? cavern_.reach(from, ahead, kLaserRange) : space::reach(from, ahead, kLaserRange);
+    if (!orbit_ && !cave_)
         for (float d = 1; d < far; d += 0.4f + d * 0.01f)
             if (const Vec3 p = from + ahead * d; p.y < world::height(p.x, p.z)) far = d;
     int which = 0;
@@ -694,7 +730,12 @@ void Game::shoot(const ui::Input& input, float dt) {
 
 void Game::breathe(float dt) {
     if (down_) return;
-    const bool safe = my_rover_ || (orbit_ ? room() >= 0 || length(me_.at - space::vec(station::kMiddle)) < 14 : std::hypot(me_.at.x, me_.at.z) < 48);
+    bool air = false;  // in the tunnels
+    for (std::size_t i = 0; cave_ && i < cave::kThingCount; ++i) {
+        const auto& t = cave::kThings[i];
+        if (t.kind == cave::Kind::lift || (t.kind == cave::Kind::post && cavern_.states[i])) air |= cave::distance({me_.at.x, me_.at.z}, cave::place(t)) < cave::kAir;
+    }
+    const bool safe = my_rover_ || (cave_ ? air : orbit_ ? room() >= 0 || length(me_.at - space::vec(station::kMiddle)) < 14 : std::hypot(me_.at.x, me_.at.z) < 48);
     oxygen_ = std::clamp(oxygen_ + (safe ? dt / 8 : -dt / kOxygenTime * (me_.speed > 4 ? 1.25f : 1)), 0.0f, 1.0f);
     if (oxygen_ > 0) {
         faint_ = std::max(0.0f, faint_ - dt * 0.7f);
@@ -746,6 +787,19 @@ void Game::find_work(const ui::Input& input, float dt) {
             work(kReviving, id);
             return say(Prompt::revive, static_cast<float>(id), work_task_ ? std::min(1.0f, work_time_ / kReviveTime) : 0);
         }
+    if (cave_ || (!orbit_ && !me_.carries && cave::distance({me_.at.x, me_.at.z}, cave::kStart) < cave::kUse)) {
+        for (int i = 0; i < (cave_ ? cave::kThingCount : 1); ++i) {
+            const auto& t = cave::kThings[i];
+            const bool on = cave_ ? cavern_.states[static_cast<std::size_t>(i)] : true;
+            if (cave::distance({me_.at.x, me_.at.z}, cave::place(t)) > cave::kUse || (cave_ && on)) continue;
+            say(Prompt::cave, static_cast<float>(static_cast<int>(t.kind) + (on ? 8 : 0)));
+            if (pressed) net_.send(Writer(ToServer::use).put(static_cast<std::uint8_t>(i)).take());
+            return;
+        }
+        for (const auto& plate : cave::kPlates)
+            if (cave_ && cave::distance({me_.at.x, me_.at.z}, plate) < cave::kPlate) say(Prompt::cave, 5);
+        if (cave_) return;
+    }
     if (orbit_ && length(me_.at - space::vec(station::at(station::kCapsule))) < 3.5f) {
         say(Prompt::capsule);
         if (pressed) net_.send(Writer(ToServer::home).take());
@@ -900,7 +954,7 @@ void Game::update_others(float dt) {
         p.waving = b.flags & State::wave, p.working = b.flags & State::working, p.seated = false;
         p.orbit = b.flags & State::orbit, p.down = b.flags & State::down, p.aiming = b.flags & State::aiming;
         // Where the ground is drawn beats what was sent, by a few centimetres.
-        if (p.grounded) p.at.y = std::max(p.at.y, world::height(p.at.x, p.at.z));
+        if (p.grounded && p.at.y > cave::kTop) p.at.y = std::max(p.at.y, world::height(p.at.x, p.at.z));
     }
     for (auto& [id, shared] : rovers_)
         for (std::size_t seat = 0; seat < kSeats; ++seat) {
@@ -967,13 +1021,19 @@ void Game::place_camera(const ui::Input& input, float dt) {
     for (float d = 0.4f; d < distance; d += 0.4f) {
         const Vec3 p = shoulder - ahead * d;
         Vec3 clear = p;
-        if (orbit_ ? space::push_out(clear, 0.3f) : p.y < world::ground(p.x, p.z, 0.5f).height + 0.25f) {
+        if (cave_ ? cavern_.blocked(p) : orbit_ ? space::push_out(clear, 0.3f) : p.y < world::ground(p.x, p.z, 0.5f).height + 0.25f) {
             back = std::max(0.7f, d - 0.4f);
             break;
         }
     }
     Vec3 eye = shoulder - ahead * back;
-    eye.y = std::max(eye.y, world::height(eye.x, eye.z) + 0.25f);
+    if (cave_) {
+        const auto here = cave::at(eye.x, eye.z);
+        if (cavern_.blocked(eye)) eye = pivot_ - ahead * 0.3f;  // the shoulder itself is in the rock
+        else eye.y = std::clamp(eye.y, here.floor + 0.25f, std::max(here.floor + 0.25f, here.roof - 0.25f));
+    } else {
+        eye.y = std::max(eye.y, world::height(eye.x, eye.z) + 0.25f);
+    }
     renderer_.begin(eye, ahead, 1.55f);
 }
 
@@ -984,7 +1044,9 @@ void Game::draw_tasks() {
     const bool blink = std::fmod(now_, 1.0) < 0.5;
     const Vec3 green{0.3f, 1, 0.5f}, red{1, 0.25f, 0.1f};
     const auto standing = [](Vec3 at) { return move({at.x, world::height(at.x, at.z), at.z}); };
+    const bool below = renderer_.underground();
     for (const auto& b : built_) {  // what finished tasks have left
+        if (below) break;
         if (length(b.at - renderer_.eye()) > 2500) continue;
         switch (b.kind) {
             case TaskKind::repair: renderer_.add(model::mast, move(b.at), green, blink ? 2.0f : 0.8f); break;
@@ -995,6 +1057,7 @@ void Game::draw_tasks() {
         }
     }
     for (const auto& t : tasks_) {
+        if (below) break;
         const Vec3 colour = kTaskColours[static_cast<int>(t.kind)];
         Vec3 at{t.x, t.y, t.z};
         if (t.carrier) at = {0, 0, 0};
@@ -1115,8 +1178,22 @@ void Game::report() {
         l.visible = renderer_.on_screen(at, l.screen_x, l.screen_y) && l.screen_x > 0 && l.screen_x < 1 && l.screen_y > 0 && l.screen_y < 1;
         labels_.push_back(l);
     };
+    if (cave_) {
+        // Only what is close, and those the radio reaches. The way back shows while the base is in reach.
+        for (int i = 0; i < cave::kThingCount; ++i) {
+            const auto& t = cave::kThings[i];
+            const Vec3 at = Cavern::on_floor(t, t.kind == cave::Kind::lift ? 3.9f : t.kind == cave::Kind::post ? 3 : 1.8f);
+            const float far = length(at - me_.at);
+            const bool on = cavern_.states[static_cast<std::size_t>(i)];
+            if (far < 16 && !(on && t.kind == cave::Kind::crystal) && cavern_.reach(me_.at + Vec3{0, 1.5f, 0}, normalize(at - me_.at - Vec3{0, 1.5f, 0}), far) > far - 2) label(ui::Kind::cave, static_cast<int>(t.kind) * 32 + i, at);
+        }
+        for (const auto& [id, other] : others_)
+            if (!other.moments.empty() && other.person.at.y < cave::kTop && linked_ >> (id - 1) & 1) label(ui::Kind::person, id, other.person.at + Vec3{0, 2.25f, 0});
+    }
     const auto over = [](float x, float z, float up) { return Vec3{x, world::height(x, z) + up, z}; };
+    if (!cave_) {
     label(ui::Kind::base, 0, {0, 9.4f, 0});
+    if (!orbit_) label(ui::Kind::cave, 32, over(cave::kStart.x, cave::kStart.z, 4.6f));
     const bool up = orbit_ || (in_rocket() && me_.at.y > 700);
     if (!orbit_) label(ui::Kind::station, 0, space::vec(station::kMiddle) + Vec3{0, 24, 0});
     for (const auto& t : tasks_)
@@ -1152,7 +1229,7 @@ void Game::report() {
         if (known || std::hypot(mark.x - me_.at.x, mark.z - me_.at.z) < 750) label(ui::Kind::landmark, known ? i : i + 100, over(mark.x, mark.z, 7));
     }
     for (const auto& [id, other] : others_)
-        if (!other.moments.empty()) label(ui::Kind::person, id, other.person.at + Vec3{0, other.person.seated ? 1.3f : 2.25f, 0});
+        if (!other.moments.empty() && other.person.at.y > cave::kTop) label(ui::Kind::person, id, other.person.at + Vec3{0, other.person.seated ? 1.3f : 2.25f, 0});
     for (const auto& [id, r] : rovers_)
         if (id != my_rover_ && !up) label(ui::Kind::rover, id, r.rover.at + Vec3{0, station::is_rocket(id) ? 6.0f : 2.1f, 0});
     if (orbit_)
@@ -1161,6 +1238,7 @@ void Game::report() {
             if (const auto& thing = station::kThings[i]; !(thing.use == station::Use::bell && thing.which != 2) && !(thing.use == station::Use::plant && thing.which % 2))
                 if (const Vec3 at = space::vec(station::at(thing.at)); length(at - me_.at) < 9) label(ui::Kind::thing, (1 + static_cast<int>(thing.use)) * 32 + i, at + Vec3{0, 0.5f, 0});
     for (const auto& p : pings_) label(ui::Kind::ping, p.id, p.at + Vec3{0, 2, 0});
+    }
 
     auto* ride = mine();
     ui::Frame f{};
@@ -1168,7 +1246,7 @@ void Game::report() {
     f.speed = in_rocket() ? length(ride->rocket.velocity) : ride ? std::abs(ride->rover.speed) : orbit_ ? length(velocity_) : me_.speed;
     f.heading = look_yaw_;
     f.x = me_.at.x, f.z = me_.at.z;
-    f.mode = orbit_ ? 5 : !ride ? 0 : (driving() ? 1.0f : 2.0f) + (in_rocket() ? 2.0f : 0.0f);
+    f.mode = cave_ ? 6 : orbit_ ? 5 : !ride ? 0 : (driving() ? 1.0f : 2.0f) + (in_rocket() ? 2.0f : 0.0f);
     f.health = health_, f.down = down_, f.target = target_, f.port = -1;
     if (in_rocket()) {
         f.up = std::max(0.0f, ride->rocket.altitude());
@@ -1255,7 +1333,7 @@ void Game::frame() {
     if (me_.steps != steps) footprint(me_);
 
     // Where on the ground the player points.
-    if ((pressed & ui::point_out) && joined_ && placed_) {
+    if ((pressed & ui::point_out) && joined_ && placed_ && !cave_) {
         const Vec3 ahead{-std::sin(look_yaw_) * std::cos(look_pitch_), std::sin(look_pitch_), -std::cos(look_yaw_) * std::cos(look_pitch_)};
         for (float d = 3, step = 0.5f; d < 2500; d += step, step = 0.4f + d * 0.01f) {
             const Vec3 p = renderer_.eye() + ahead * d;
@@ -1265,9 +1343,24 @@ void Game::frame() {
         }
     }
 
-    terrain_->update(renderer_.eye(), quality_ == 0 ? 1.0f : quality_ == 1 ? 1.5f : 2.1f);
-    scenery_.draw(renderer_, renderer_.eye(), quality_);
-    space::draw(renderer_, time);
+    const bool below = renderer_.underground();
+    Vec3 above = renderer_.eye();
+    if (below) above.y = world::height(above.x, above.z) + 2;  // so that the surface is there when the lift comes up
+    terrain_->update(above, quality_ == 0 ? 1.0f : quality_ == 1 ? 1.5f : 2.1f);
+    cavern_.step(dt);
+    if (below) {
+        cavern_.draw(renderer_, time);
+    } else {
+        scenery_.draw(renderer_, renderer_.eye(), quality_);
+        space::draw(renderer_, time);
+        Cavern::draw_heads(renderer_);
+    }
+    if (cave_ && now_ - seen_ > 0.25) {
+        seen_ = now_;
+        cavern_.see(me_.at, lamp_);
+        for (const auto& [id, other] : others_)
+            if (!other.moments.empty() && other.person.at.y < cave::kTop && linked_ >> (id - 1) & 1) cavern_.see(other.person.at, other.person.lamp);
+    }
     inside_.step(dt);
     if (length(space::vec(station::kMiddle) - renderer_.eye()) < 400) inside_.draw(renderer_, time);
     if (const int now_in = joined_ && placed_ ? room() : -1; now_in != room_) {
@@ -1280,7 +1373,7 @@ void Game::frame() {
         if (length(a.at - renderer_.eye()) < 500) a.draw(renderer_, time);
     }
     for (auto& [id, r] : rovers_)
-        if (length(r.rover.at - renderer_.eye()) < 2500) {
+        if (!below && length(r.rover.at - renderer_.eye()) < 2500) {
             if (!station::is_rocket(id)) r.rover.draw(renderer_);
             else if (id != my_rover_ || !first_person_) r.rocket.draw(renderer_, time);
         }
@@ -1290,15 +1383,17 @@ void Game::frame() {
         other.person.step(dt, time);
         const float d = length(other.person.at - renderer_.eye());
         if (other.person.steps != before && d < 50) footprint(other.person);
+        if (below != (other.person.at.y < cave::kTop)) continue;
         const bool inside = std::any_of(rovers_.begin(), rovers_.end(), [&, who = id](const auto& r) { return station::is_rocket(r.first) && std::find(std::begin(r.second.seats), std::end(r.second.seats), who) != std::end(r.second.seats); });
         if (d < (telescope_ ? 3500 : 900) && !inside) other.person.draw(renderer_, time + static_cast<float>(id), false);
     }
     if (joined_ && placed_ && !in_rocket()) me_.draw(renderer_, time, true);
     draw_tasks();
     for (const auto& [id, until] : sos_)
-        if (const auto it = others_.find(id); it != others_.end() && !it->second.moments.empty())
+        if (const auto it = others_.find(id); !below && it != others_.end() && !it->second.moments.empty())
             renderer_.add(Beam{it->second.person.at, 2 + length(it->second.person.at - me_.at) * 0.01f, 140, {1, 0.12f, 0.08f}, 0.6f + 0.4f * std::sin(static_cast<float>(now_) * 6)});
-    for (const auto& p : pings_) renderer_.add(Beam{p.at, 1.2f, 60, {1, 1, 1}, 0.8f});
+    if (!below)
+        for (const auto& p : pings_) renderer_.add(Beam{p.at, 1.2f, 60, {1, 1, 1}, 0.8f});
     renderer_.end(*terrain_, dt, now_, std::min(faint_, 1.0f));
     if (joined_) report();
     send_state();
@@ -1319,6 +1414,9 @@ EMSCRIPTEN_KEEPALIVE void moon_talk() { game->talk(speech); }
 EMSCRIPTEN_KEEPALIVE void moon_radio(int flags, unsigned talk_to, unsigned hear) { game->set_radio(flags, talk_to, hear); }
 EMSCRIPTEN_KEEPALIVE void moon_point(float x, float z) { game->point_at(x, z); }
 EMSCRIPTEN_KEEPALIVE void moon_quality(int level) { game->set_quality(level); }
+// One byte for each cell of the tunnels, row by row from the north-west: 1 where someone in touch has been.
+EMSCRIPTEN_KEEPALIVE const std::uint8_t* moon_chart() { return game->chart(); }
+EMSCRIPTEN_KEEPALIVE int moon_chart_shape(int what) { return what == 0 ? Cavern::kAcross : what == 1 ? Cavern::kDown : what == 2 ? Cavern::kCell : static_cast<int>(what == 3 ? cave::kWest : cave::kNorth); }
 EMSCRIPTEN_KEEPALIVE int moon_width() { return game->width(); }
 EMSCRIPTEN_KEEPALIVE const char* moon_landmark(int i) { return i >= 0 && i < world::kLandmarkCount ? world::kLandmarks[i].name : ""; }
 }

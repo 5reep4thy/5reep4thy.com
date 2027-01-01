@@ -42,11 +42,12 @@ function showPassword({ email, password }) {
   $("#password-off").hidden = passwords;
   $("#password").showModal();
 }
-$("#copy").addEventListener("click", async () => {
+async function copy(button, from) {
   // Browsers allow this only over HTTPS and on this computer itself. Selecting it always works.
-  try { await navigator.clipboard.writeText($("#password-text").textContent); $("#copy").textContent = "Copied"; }
-  catch { getSelection().selectAllChildren($("#password-text")); }
-});
+  try { await navigator.clipboard.writeText(from.textContent); button.textContent = "Copied"; }
+  catch { getSelection().selectAllChildren(from); }
+}
+$("#copy").addEventListener("click", ({ target }) => copy(target, $("#password-text")));
 $("#done").addEventListener("click", () => $("#password").close());
 $("#password").addEventListener("close", () => { $("#password-text").textContent = ""; });
 
@@ -103,38 +104,60 @@ function person(one) {
 }
 
 async function load() {
-  const { people, server, events: lines } = await api("overview");
+  const { people, invites, server, events: lines } = await api("overview");
   const fact = (name, value) => element("div", {}, element("dt", {}, name), element("dd", {}, value));
   $("#server").replaceChildren(
     fact("Running for", length(server.seconds)),
     fact("Disk space left", server.diskSize ? `${size(server.diskFree)} of ${size(server.diskSize)}` : "Unknown"),
     fact("Playing on the Moon", String(server.players)),
     fact("Sign-in", [server.passwords ? "Password" : null, server.google ? "Google" : null].filter(Boolean).join(" and ")),
-    fact("New accounts", server.signupOpen ? "Open to anyone" : "Only added by you"));
+    fact("New accounts", server.signupOpen ? "Open to anyone" : "Only added or invited by you"));
   $("#people").replaceChildren(...people.map(person));
+  $("#invites").replaceChildren(...invites.map(invited));
   events = lines;
   passwords = server.passwords;
   showEvents();
   $("#content").hidden = false;
 }
 
-$("#add").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const form = event.target, button = form.querySelector("button"), problem = $(".form-error");
-  button.disabled = true;
-  problem.hidden = true;
-  notice();
-  try {
-    const added = await api("add", { email: form.elements.email.value });
-    form.reset();
-    showPassword(added);
-    await load();
-  } catch (error) {
-    problem.textContent = error.message;
-    problem.hidden = false;
-  } finally {
-    button.disabled = false;
-  }
+// Sends a form, and shows what went wrong under it.
+function onSubmit(form, work) {
+  const button = form.querySelector("button"), problem = form.nextElementSibling;
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    button.disabled = true;
+    problem.hidden = true;
+    notice();
+    try {
+      await work(form.elements);
+      form.reset();
+      await load();
+    } catch (error) {
+      problem.textContent = error.message;
+      problem.hidden = false;
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+onSubmit($("#add"), async ({ email }) => showPassword(await api("add", { email: email.value })));
+onSubmit($("#invite"), async ({ note, days }) => {
+  const { token, origin } = await api("invite", { note: note.value.trim(), days: Number(days.value) });
+  $("#link-text").textContent = `${origin || location.origin}/invite/#${token}`;
+  $("#link-copy").textContent = "Copy";
+  $("#link").showModal();
 });
+$("#link-copy").addEventListener("click", ({ target }) => copy(target, $("#link-text")));
+$("#link-done").addEventListener("click", () => $("#link").close());
+$("#link").addEventListener("close", () => { $("#link-text").textContent = ""; });
+
+function invited({ id, note, createdAt, expiresAt }) {
+  return element("li", {},
+    element("div", {}, element("strong", {}, note || "No note"), element("p", {}, `Made ${date(createdAt)}, works until ${moment(expiresAt)}`)),
+    element("div", { className: "does" }, does("End invite", async () => {
+      await api("invite-end", { id });
+      return "That invite no longer works.";
+    }, "quiet danger")));
+}
 
 load().catch((error) => notice(error.message));

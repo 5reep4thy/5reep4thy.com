@@ -47,6 +47,7 @@ public:
     // Where a place is on the canvas, from 0 to 1. False if it is behind the camera.
     bool on_screen(Vec3 world, float& x, float& y) const;
     Vec3 eye() const { return eye_; }
+    bool underground() const;
     void set_scale(float scale) { scale_ = scale; }
     // 0 is fast, 1 balanced, 2 best: how sharp the picture is, its shadows, edges and glow.
     void set_quality(int level);

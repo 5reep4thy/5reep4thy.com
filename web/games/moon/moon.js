@@ -1,6 +1,6 @@
 // The page around the game: the lobby, the text on top of the picture, keyboard, mouse and
 // touch. The game itself is C++, in game/src/.
-import { drawCompass, drawMap, drawMini, setRelief } from "/games/moon/chart.js";
+import { drawChart, drawCompass, drawMap, drawMini, setRelief } from "/games/moon/chart.js";
 import * as radio from "/games/moon/radio.js";
 import * as station from "/games/moon/station.js";
 import { showRecords } from "/games/moon/records.js";
@@ -152,6 +152,15 @@ function showBearings(list) {
   if (!list.length) $("#bearings ol").append(element("li", {}, "Nobody is out there yet"));
   bearingsTimer = setTimeout(showBearings, 1300);
 }
+// Whom the radio reaches. On the surface, that is everyone but those deep in the tunnels.
+let signal = { base: true, linked: 0 };
+function showSignal() {
+  const others = [...crew.values()].filter(({ id }) => id !== me && signal.linked >>> (id - 1) & 1).map(({ name }) => name);
+  $("#signal").hidden = flightMode !== 6;
+  $("#signal").classList.toggle("lost", !signal.base);
+  $("#signal b").textContent = signal.base ? "Base in reach" : others.length ? "No base" : "No signal";
+  $("#signal span").textContent = signal.base || !others.length ? "" : `In touch with ${others.length > 3 ? `${others.length} people` : others.join(", ")}`;
+}
 const nameOf = (id) => id === me ? "You" : crew.get(id)?.name ?? "Someone";
 
 const receive = {
@@ -179,6 +188,7 @@ const receive = {
       for (const [id, person] of before) if (!crew.has(id)) say(0, `${person.name} has left.`);
     }
     radio.setCrew(list, me);
+    showSignal();
     $("#crew ul").replaceChildren(...list.sort((a, b) => b.score - a.score).slice(0, 12).map((person) => {
       const line = element("li", {}, person.id === me ? `${person.name} (you)` : person.name, element("small", {}, String(person.score)));
       line.dataset.id = person.id;
@@ -228,6 +238,7 @@ const receive = {
   },
   chat({ id, text }) {
     say(id, text);
+    if (id === me && flightMode === 6 && !signal.linked) notice("No signal. Nobody heard that.", true);
     if (id !== me) play([[720, 0], [960, 0.07]], 0.05);
   },
   event({ kind, id, which, name }) {
@@ -293,6 +304,23 @@ const receive = {
     play([[659, 0], [784, 0.1], [988, 0.2], [1319, 0.3]]);
   },
   things: station.changed,
+  cave({ open }) {
+    if (open !== receive.cave.open && flightMode === 6) play(open ? [[196, 0], [262, 0.12]] : [[262, 0], [165, 0.12]], 0.07);
+    receive.cave.open = open;
+  },
+  caveUsed({ id, kind }) {
+    const who = nameOf(id);
+    if (kind === 2) notice(id === me ? "The post is on: light, air and signal" : `${who} switched on a post`, true);
+    if (kind === 3) notice(id === me ? "You found a crystal" : `${who} found a crystal`, true);
+    if (kind === 4) notice(id === me ? "You touched the heart of the Moon. It is warm." : `${who} reached the heart of the Moon`, false, 8);
+    play({ 2: [[330, 0], [495, 0.1]], 3: [[988, 0], [1319, 0.09], [1760, 0.18]], 4: [[220, 0], [277, 0.25], [330, 0.5], [440, 0.75]] }[kind] ?? [[440, 0]], 0.07);
+  },
+  signal({ base, linked }) {
+    const lost = signal.base && !base;
+    signal = { base, linked };
+    showSignal();
+    if (lost && flightMode === 6) { notice("You lost the base. Posts and crewmates pass the signal on.", true, 7); play([[440, 0], [330, 0.12], [220, 0.24]], 0.06); }
+  },
   used(what) { station.used(what, { me, nameOf, notice, say }); },
   room({ room, name }) {
     station.entered(room);
@@ -300,7 +328,7 @@ const receive = {
   },
   bearings({ list }) { showBearings(list); },
   sos({ id }) {
-    if (id === me) return notice("SOS sent. Everyone sees where you are.", true);
+    if (id === me) return notice(flightMode !== 6 ? "SOS sent. Everyone sees where you are." : signal.linked ? "SOS sent to those in reach." : "No signal. Nobody heard that.", true);
     notice(`SOS from ${nameOf(id)}. Follow the red light.`, false, 8);
     alarm();
   },
@@ -336,10 +364,12 @@ const prompts = {
   24: (on) => on ? "Turned. Now the other one!" : "Turn the key, together with the other site", 25: (way) => `Hold to move the load ${levers[way].toLowerCase()}`,
   26: () => "Guide the others from here", 27: (guided) => guided ? "Hold to dig" : "Someone has to be at the survey post before you can dig",
   28: (value) => station.things[value >> 4].does(value & 15), 29: () => `Stop looking. ${phone ? "The stick zooms" : "The wheel zooms, or W and S"}`, 30: () => "Throw the ball where you look",
+  31: (what) => ({ 1: "Take the lift up", 9: "Take the lift down into the tunnels", 2: "Switch the post on", 3: "Take the crystal", 4: "Touch the heart",
+    5: "The door is open while you stand here. Let someone through" })[what] ?? "",
 };
-const kinds = { 1: "task", 2: "landmark", 3: "person", 4: "rover", 5: "ping", 6: "base", 7: "item", 8: "alien", 9: "sos", 10: "pylon", 11: "station", 12: "helper", 13: "breaker", 14: "site", 15: "lever", 16: "thing" };
+const kinds = { 1: "task", 2: "landmark", 3: "person", 4: "rover", 5: "ping", 6: "base", 7: "item", 8: "alien", 9: "sos", 10: "pylon", 11: "station", 12: "helper", 13: "breaker", 14: "site", 15: "lever", 16: "thing", 17: "cave" };
 const labels = new Map();
-let lastPrompt = "", view = null;
+let lastPrompt = "", view = null, shape = null;
 
 const far = (metres) => metres >= 1000 ? `${(metres / 1000).toFixed(1)} km` : `${Math.round(metres)} m`;
 function describe(kind, id) {
@@ -349,6 +379,7 @@ function describe(kind, id) {
     return look && [`${look.name}: ${id % 2 ? "B" : "A"}`, look.color];
   }
   if (kind === "thing") return [station.things[id >> 5].name, station.things[id >> 5].color];
+  if (kind === "cave") return { 1: ["Tunnel lift", "#ffb866"], 2: ["Post", "#8fd0ff"], 3: ["Crystal", "#5cf0c8"], 4: ["The heart", "#ff6f9c"] }[id >> 5];
   if (kind === "lever") return [levers[id], taskLook[14].color];
   if (kind === "landmark") return id >= 100 ? ["Unknown signal", "#ffffff"] : [landmarks[id], "#c9d1e0"];
   if (kind === "person") return crew.get(id) && [crew.get(id).name, suits[crew.get(id).colour]];
@@ -401,7 +432,7 @@ function show(frame, data) {
     const [text, color] = describe(kind, id) ?? [];
     if (text === undefined) continue;
     places.push({ kind, id, text, color, distance, x: data[i + 6], z: data[i + 7] });
-    const near = { rover: 120, person: 700, base: 1e9, landmark: 1e9, task: 1e9, ping: 1e9, item: 0, alien: 0, sos: 1e9, pylon: 90, station: 1e9, helper: 90, breaker: 200, site: 1e9, lever: 14, thing: 9 }[kind];
+    const near = { rover: 120, person: 700, base: 1e9, landmark: 1e9, task: 1e9, ping: 1e9, item: 0, alien: 0, sos: 1e9, pylon: 90, station: 1e9, helper: 90, breaker: 200, site: 1e9, lever: 14, thing: 9, cave: 900 }[kind];
     if (!visible || distance > near || (kind === "base" && distance < 70) || (kind === "rover" && distance < 5)) continue;
     const key = kind + id;
     seen.add(key);
@@ -424,7 +455,7 @@ function show(frame, data) {
   $("#oxygen meter").value = oxygen;
   $("#oxygen").classList.toggle("low", oxygen < 0.25);
   $("#fuel meter").value = fuel;
-  $("#fuel").hidden = mode !== 0;
+  $("#fuel").hidden = mode !== 0 && mode !== 6;
   $("#health meter").value = health;
   $("#health").classList.toggle("low", health < 0.35);
   $("#hud").classList.toggle("down", down > 0);
@@ -435,6 +466,10 @@ function show(frame, data) {
   if (mode !== show.mode) {
     show.mode = mode;
     if (mode === 3 && !show.flown) { show.flown = true; notice(phone ? "Push the stick up to climb. Then fly where you look. The eye shows the docking camera." : "Hold W to climb. Then the rocket flies where you look. The station is marked in blue.", true, 12); }
+    $("#hud").classList.toggle("below", mode === 6);
+    $("#map-text").textContent = mode === 6 ? "Where you, or crewmates in touch with you, have been." : "Click the map to point a place out to the crew.";
+    showSignal();
+    if (mode === 6) notice(phone ? "It is pitch dark. The torch button lights the way, and charts it." : "It is pitch dark. F switches your torch on. Your chart shows only where you or those in touch have been.", true, 10);
     if (mode === 5) notice(phone ? "You float: fly where you look. The arrows go up and down. The way in is at the back of the hangar." : "You float: W flies where you look, Space and Shift go up and down. The way in is at the back of the hangar.", true, 8);
   }
   const pace = `${Math.round(speed * 3.6)} km/h`;
@@ -443,18 +478,25 @@ function show(frame, data) {
   if (text !== lastPrompt) {
     lastPrompt = text;
     $("#prompt").hidden = !text;
-    $("#prompt").classList.toggle("info", [4, 8, 9, 13, 15, 22, 26].includes(prompt) || (prompt === 27 && !value));
+    $("#prompt").classList.toggle("info", [4, 8, 9, 13, 15, 22, 26].includes(prompt) || (prompt === 31 && value === 5) || (prompt === 27 && !value));
     $("#prompt span").textContent = text;
   }
   $("#prompt progress").hidden = !progress;
   $("#prompt progress").value = progress;
-  if (oxygen < 0.25 && !show.warned) notice("Oxygen is low. Go to the base or get in a rover.", false, 7), play([[988, 0], [740, 0.18], [988, 0.36]]);
+  if (oxygen < 0.25 && !show.warned) notice(mode === 6 ? "Oxygen is low. Go to a lift or to a post that is on." : "Oxygen is low. Go to the base or get in a rover.", false, 7), play([[988, 0], [740, 0.18], [988, 0.36]]);
   show.warned = oxygen < 0.25 || (show.warned && oxygen < 0.4);
 
   view = { x, z, heading, places, me: suits[crew.get(me)?.colour] ?? "#ffffff" };
-  drawMini($("#mini"), view);
+  if (mode === 6) {
+    const [across, down, cell, west, north] = shape ??= [0, 1, 2, 3, 4].map((what) => game._moon_chart_shape(what));
+    const at = game._moon_chart(), chart = { cells: game.HEAPU8.subarray(at, at + across * down), across, down, cell, west, north };
+    drawChart($("#mini"), view, chart, 45);
+    if ($("#map").open) drawChart($("#map canvas"), view, chart);
+  } else {
+    drawMini($("#mini"), view);
+    if ($("#map").open) drawMap($("#map canvas"), view);
+  }
   drawCompass($("#compass canvas"), view);
-  if ($("#map").open) drawMap($("#map canvas"), view);
   updateSound({ jet, motor, step, effort });
 }
 
@@ -473,10 +515,11 @@ function stopStick() {
 // Only the buttons that do something right now.
 function showButtons(mode, down, health) {
   const state = `${mode} ${down > 0} ${health < 0.35}`;
-  if (!phone || state === showButtons.state) return;
+  if (state === showButtons.state) return;
   showButtons.state = state;
   if (flightMode !== mode || down) stopStick();
   flightMode = mode;
+  if (!phone) return;
   for (const button of $("#touch").querySelectorAll("[data-modes]")) button.hidden = down > 0 || !button.dataset.modes.split(" ").includes(String(mode));
   $("#touch .sos").hidden = !(down > 0 || health < 0.35);
 }
@@ -537,6 +580,7 @@ for (const dialog of document.querySelectorAll("dialog")) {
   dialog.querySelector("[data-close]").addEventListener("click", () => dialog.close());
 }
 $("#map canvas").addEventListener("click", ({ offsetX, offsetY, target }) => {
+  if (flightMode === 6) return notice("There is no signal for that down here.", true);
   game._moon_point((offsetX / target.clientWidth - 0.5) * 6600, (offsetY / target.clientHeight - 0.5) * 6600);
 });
 

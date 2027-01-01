@@ -41,19 +41,6 @@ std::string derive(std::string_view purpose, const std::string& secret) {
     return crypto::sha256_hex(std::string(purpose) + ':' + secret);
 }
 
-std::string query_field(std::string_view target, std::string_view name) {
-    const auto start = target.find('?');
-    auto query = start == std::string_view::npos ? std::string_view{} : target.substr(start + 1);
-    while (!query.empty()) {
-        const auto end = query.find('&');
-        const auto pair = query.substr(0, end);
-        query = end == std::string_view::npos ? std::string_view{} : query.substr(end + 1);
-        if (pair.size() > name.size() && pair.starts_with(name) && pair[name.size()] == '=')
-            return api::percent_decode(pair.substr(name.size() + 1)).value_or("");
-    }
-    return {};
-}
-
 std::string form(std::initializer_list<std::pair<std::string_view, std::string_view>> fields) {
     std::string out;
     for (const auto& [name, value] : fields) {
@@ -185,9 +172,9 @@ GoogleSignIn::Result GoogleSignIn::finish(const RequestHeader& req) {
     const std::string_view target = req.target();
     const auto secret = api::cookie(req, kCookie);
     // Without this check, another site could sign a visitor in to someone else's account.
-    if (secret.empty() || query_field(target, "state") != derive("state", secret)) return {{}, "failed"};
-    if (query_field(target, "error") == "access_denied") return {{}, "cancelled"};
-    const auto code = query_field(target, "code");
+    if (secret.empty() || api::query_field(target, "state") != derive("state", secret)) return {{}, "failed"};
+    if (api::query_field(target, "error") == "access_denied") return {{}, "cancelled"};
+    const auto code = api::query_field(target, "code");
     if (code.empty() || !asking_.try_acquire()) return {{}, "failed"};
     struct Release {
         std::counting_semaphore<2>& semaphore;

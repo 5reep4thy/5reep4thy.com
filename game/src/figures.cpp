@@ -1,5 +1,6 @@
 #include "figures.h"
 
+#include <cave.h>
 #include <world.h>
 
 namespace {
@@ -77,7 +78,7 @@ void Person::draw(Renderer& r, float time, bool own) const {
             const Vec3 out = vector(chest, {either() * 0.4f, -8 + either(), 0.6f + either() * 0.4f});
             // Several along the way it goes in one frame, so that they join up.
             for (int i = 0; i < 6; ++i) r.add(Puff{from + out * (static_cast<float>(i) / 360), out, 0.045f, 0.55f, 0.13f + 0.06f * chance(), {1.1f, 1.7f, 3.0f}, 0.1f, 0, false});
-            const float ground = ground_at(at.x, at.z);
+            const float ground = at.y < cave::kTop ? cave::at(at.x, at.z).floor : ground_at(at.x, at.z);
             if (at.y - ground < 4 && chance() < 0.7f) {
                 const float angle = chance() * 2 * kPi, out = 2.5f + 3 * chance();
                 r.add(Puff{{at.x, ground + 0.05f, at.z}, {out * std::cos(angle), 0.5f + chance(), out * std::sin(angle)}, 0.07f, 0.1f, 1.6f, kDust, 0.3f});

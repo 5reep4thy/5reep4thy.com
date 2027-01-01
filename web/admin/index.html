@@ -37,6 +37,15 @@
         </form>
         <p class="form-error" role="alert" hidden></p>
         <ul id="people"></ul>
+        <h3>Invites</h3>
+        <p class="hint">Whoever opens the link first can make one account. They choose the email themselves.</p>
+        <form id="invite">
+          <label>For whom <input name="note" maxlength="60" autocomplete="off" placeholder="A note for yourself"></label>
+          <label class="short">Works for <select name="days"><option value="1">1 day</option><option value="7" selected>7 days</option><option value="30">30 days</option></select></label>
+          <button class="primary">Make invite link</button>
+        </form>
+        <p class="form-error" role="alert" hidden></p>
+        <ul id="invites"></ul>
       </section>
 
       <section aria-labelledby="events-title">
@@ -52,7 +61,13 @@
     <p>For <strong id="password-for"></strong>. It is shown only now. Pass it on privately, and ask them to change it.</p>
     <p id="password-off" hidden>Passwords are switched off right now, so it does not work yet. They sign in with the Google account of that email.</p>
     <p><code id="password-text"></code></p>
-    <p class="actions"><button type="button" class="primary" id="copy">Copy</button> <button type="button" class="secondary" id="done">Done</button></p>
+    <p class="actions"><button type="button" class="primary" id="copy">Copy</button> <button type="button" class="quiet" id="done">Done</button></p>
+  </dialog>
+  <dialog id="link" aria-labelledby="link-title">
+    <h2 id="link-title">Invite link</h2>
+    <p>It is shown only now, and works once. Send it to one person privately.</p>
+    <p><code id="link-text"></code></p>
+    <p class="actions"><button type="button" class="primary" id="link-copy">Copy</button> <button type="button" class="quiet" id="link-done">Done</button></p>
   </dialog>
 </body>
 </html>

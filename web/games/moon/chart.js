@@ -88,6 +88,34 @@ export function drawMap(canvas, { x, z, heading, places, me }) {
   arrow(context, at(x), at(z), heading, me, 1.9);
 }
 
+// Down in the tunnels there is no map, only a chart of where this player and those in touch have
+// been. `chart` has a byte for each cell. Without `reach`, all of it is shown.
+export function drawChart(canvas, { x, z, heading, places, me }, { cells, across, down, cell, west, north }, reach) {
+  const context = canvas.getContext("2d"), size = canvas.width, half = size / 2;
+  const scale = reach ? half / reach : size / (across * cell);
+  const left = reach ? x - reach : west, top = reach ? z - reach : north - (across - down) * cell / 2;
+  context.save();
+  context.clearRect(0, 0, size, size);
+  if (reach) { context.beginPath(); context.arc(half, half, half, 0, 7); context.clip(); }
+  context.fillStyle = "#0b0d12";
+  context.fillRect(0, 0, size, size);
+  context.fillStyle = "#6c7486";
+  for (let j = 0; j < down; j++)
+    for (let i = 0; i < across; i++)
+      if (cells[j * across + i]) context.fillRect((west + i * cell - left) * scale - 0.5, (north + j * cell - top) * scale - 0.5, cell * scale + 1, cell * scale + 1);
+  context.font = "600 21px 'Avenir Next', 'Segoe UI', system-ui, sans-serif";
+  context.textBaseline = "middle";
+  for (const place of places) {
+    const px = (place.x - left) * scale, py = (place.z - top) * scale;
+    dot(context, px, py, place, reach ? 0.85 : 1.6);
+    if (reach) continue;
+    context.fillStyle = "#fff";
+    context.fillText(place.text, px + 16, py);
+  }
+  arrow(context, (x - left) * scale, (z - top) * scale, heading, me, reach ? 0.8 : 1.9);
+  context.restore();
+}
+
 export function drawCompass(canvas, { x, z, heading, places }) {
   const context = canvas.getContext("2d"), { width, height } = canvas, wide = Math.PI * 0.75;
   context.clearRect(0, 0, width, height);

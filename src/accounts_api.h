@@ -42,7 +42,8 @@ public:
     // Without settings for Google there is no "Continue with Google". Without passwords it is
     // the only way in, and everything that asks for a password is refused.
     // `root` is the email of the one root admin, or empty for none.
-    AccountsApi(Store& store, bool signup_open, bool passwords, std::optional<GoogleSignIn::Settings> google, std::string root);
+    // `origin` is the site's public address, for links, or empty if it is not known.
+    AccountsApi(Store& store, bool signup_open, bool passwords, std::optional<GoogleSignIn::Settings> google, std::string root, std::string origin);
 
     Response handle(const Request& req, std::string_view path);
     std::optional<User> signed_in_user(const RequestHeader& req);
@@ -53,6 +54,7 @@ public:
     bool passwords() const { return passwords_; }
     bool signup_open() const { return signup_open_; }
     bool google() const { return google_.has_value(); }
+    const std::string& origin() const { return origin_; }
 
 private:
     Response session(const Request& req);
@@ -60,6 +62,8 @@ private:
     Response login(const Request& req);
     Response logout(const Request& req);
     Response finish_google(const Request& req);
+    Response invite(const Request& req, std::string_view path);
+    std::optional<User> accept_with_google(const Request& req, const GoogleSignIn::Identity& identity, std::string& problem);
     Response devices(const Request& req, const User& user);
     Response end_devices(const Request& req, const User& user);
     Response change_password(const Request& req, const User& user);
@@ -77,6 +81,7 @@ private:
     const bool signup_open_;
     const bool passwords_;
     const std::string root_;
+    const std::string origin_;
     const std::string decoy_hash_;  // checked for unknown emails, so both take equally long
     std::optional<GoogleSignIn> google_;
     GuessLimiter guesses_;

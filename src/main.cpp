@@ -46,10 +46,11 @@ std::uint16_t env_port(const char* name, const char* fallback) {
 }
 
 void add_security_headers(const RequestHeader& req, ResponseHeader& res) {
+    // Pictures, sound and videos come from the shared folder.
     res.set("Content-Security-Policy",
             // The game compiles WebAssembly, which this allows without allowing eval.
             "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; "
-            "font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; "
+            "media-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; "
             "frame-ancestors 'none'");
     res.set("X-Content-Type-Options", "nosniff");
     res.set("Referrer-Policy", "no-referrer");
@@ -85,9 +86,9 @@ int serve(Store& store, const fs::path& data) {
     const auto root_text = env("SITE_ROOT_ADMIN", "");
     const auto root = root_text.empty() ? "" : accounts::normalize_email(root_text).value_or("");
     if (root.empty() != root_text.empty()) throw std::runtime_error("SITE_ROOT_ADMIN is not a valid email address: " + root_text);
-    AccountsApi accounts(store, signup == "open", passwords == "on", std::move(google), root);
+    AccountsApi accounts(store, signup == "open", passwords == "on", std::move(google), root, env("SITE_ORIGIN", ""));
     const fs::path shared = env("SITE_FILES", (data / "files").c_str());
-    FilesApi files(accounts, shared);
+    FilesApi files(accounts, store, shared, env("SITE_ORIGIN", ""));
     std::optional<PhotosApi::Settings> photo_server;
     if (const auto file = env("SITE_PHOTOS_SWITCH", ""); !file.empty())
         photo_server = {file, env("SITE_PHOTOS_URL", "http://localhost:2283"), env_port("SITE_PHOTOS_PORT", "2283")};
@@ -99,6 +100,7 @@ int serve(Store& store, const fs::path& data) {
     Moon moon(io, accounts, store);
     AdminApi admin(accounts, store, shared, [&] { return moon.online(); });
     constexpr std::string_view files_prefix = "/api/files/";
+    constexpr std::string_view shares_prefix = "/api/shares", shared_prefix = "/api/shared/";
     constexpr std::string_view admin_prefix = "/api/admin/";
     constexpr std::string_view downloads_prefix = "/downloads/";
     const auto path_of = [](const RequestHeader& req) {
@@ -110,6 +112,8 @@ int serve(Store& store, const fs::path& data) {
     handlers.handle = [&](const Request& req) -> Reply {
         const auto path = path_of(req);
         if (path.starts_with(files_prefix)) return files.handle(req, path.substr(files_prefix.size()));
+        if (path == shares_prefix || path == "/api/shares/end") return files.shares(req, path.substr(shares_prefix.size()));
+        if (path.starts_with(shared_prefix)) return files.shared(req, path.substr(shared_prefix.size()));
         if (path.starts_with(admin_prefix)) return admin.handle(req, path.substr(admin_prefix.size()));
         if (path == "/api/photos") return photos.handle(req);
         if (path == "/api/moon") return moon.handle(req);

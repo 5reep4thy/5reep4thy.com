@@ -212,6 +212,8 @@ for (const button of document.querySelectorAll("[data-show]"))
 // Why Google sign-in sent the visitor back here without signing them in.
 const googleProblems = {
   "not-added": "That Google account has not been added to this site. Ask the owner to add its email.",
+  taken: "That email already has an account here. Sign in to it instead.",
+  invite: "That invite has expired or was used already. Ask for a new one.",
   cancelled: "Google sign-in was cancelled.",
   failed: "Google sign-in did not work. Try again, or use your password.",
 };

@@ -24,6 +24,7 @@ constexpr int kFailuresPerMinute = 60;   // over all emails
 constexpr int kSignupsPerHour = 20;
 constexpr std::int64_t kMaxUsers = 10'000;
 constexpr std::string_view kCookie = "site_session";
+constexpr std::string_view kInviteCookie = "site_invite";  // while someone with an invite is at Google
 constexpr std::string_view kWrongCurrent = "That is not your current password.";
 
 struct BadRequest : std::runtime_error {
@@ -66,6 +67,12 @@ std::string cookie_header(const RequestHeader& req, const std::string& token) {
     // Browsers drop Secure cookies on plain HTTP; Safari does even on localhost.
     if (!is_local_request(req)) cookie += "; Secure";
     return cookie;
+}
+
+// Only for the way to Google and back. Lax, so that it comes along when Google sends the browser back.
+std::string invite_cookie(const RequestHeader& req, const std::string& token) {
+    return std::string(kInviteCookie) + '=' + token + "; Path=/api/google; HttpOnly; SameSite=Lax; Max-Age=" + (token.empty() ? "0" : "600") +
+           (is_local_request(req) ? "" : "; Secure");
 }
 
 // What to call a browser, from its user agent. Only words from here, never the visitor's own text.
@@ -133,8 +140,8 @@ long GuessLimiter::pause(const std::string& email) {
     return std::max<long>(0, static_cast<long>(left.count()));
 }
 
-AccountsApi::AccountsApi(Store& store, bool signup_open, bool passwords, std::optional<GoogleSignIn::Settings> google, std::string root)
-    : store_(store), signup_open_(signup_open && passwords), passwords_(passwords), root_(std::move(root)),
+AccountsApi::AccountsApi(Store& store, bool signup_open, bool passwords, std::optional<GoogleSignIn::Settings> google, std::string root, std::string origin)
+    : store_(store), signup_open_(signup_open && passwords), passwords_(passwords), root_(std::move(root)), origin_(std::move(origin)),
       decoy_hash_(crypto::hash_password(crypto::random_hex(16))) {
     if (google) google_.emplace(std::move(*google));
 }
@@ -155,6 +162,8 @@ Response AccountsApi::handle(const Request& req, std::string_view path) {
         // Other sites cannot send a custom header here without a CORS preflight, which is
         // never granted. Together with the SameSite cookie this stops cross-site requests.
         if (req["X-Site"] != "1") return error(http::status::forbidden, "Missing X-Site header.");
+
+        if (path == "invite" || path.starts_with("invite/")) return invite(req, path.substr(6));
 
         if (!passwords_ && (path == "signup" || path == "login" || path == "password" || path == "email" ||
                             path == "delete-account")) {
@@ -231,8 +240,10 @@ Response AccountsApi::login(const Request& req) {
 
 Response AccountsApi::finish_google(const Request& req) {
     auto [identity, problem] = google_->finish(req);
-    const auto user = identity ? store_.user_by_google(identity->id, identity->email) : std::nullopt;
-    if (identity && !user) {
+    auto user = identity ? store_.user_by_google(identity->id, identity->email) : std::nullopt;
+    const bool invited = !api::cookie(req, kInviteCookie).empty();
+    if (identity && !user && invited) user = accept_with_google(req, *identity, problem);
+    if (identity && !user && problem.empty()) {
         problem = "not-added";
         alert("Google sign-in refused: " + identity->email + " (not added, or tied to another Google account) from " +
               api::visitor(req));
@@ -243,7 +254,59 @@ Response AccountsApi::finish_google(const Request& req) {
         if (res.result() == http::status::found) log("signed in with Google: " + user->email);
     }
     res.insert(http::field::set_cookie, google_->forget_cookie(req));
+    if (invited) res.insert(http::field::set_cookie, invite_cookie(req, ""));
     return res;
+}
+
+// An invite works once. The page has its token from the part of the link after the #, which
+// browsers send to nobody.
+//   {"token"}  says whether it still works
+//   /google {"token"}  the same, and keeps it for when the visitor comes back from Google
+//   /accept {"token", "email", "password"}  makes the account and signs in
+Response AccountsApi::invite(const Request& req, std::string_view path) {
+    const auto body = parse_body(req);
+    const auto token = text_field(body, "token");
+    const auto hash = crypto::sha256_hex(token);
+    const auto gone = [] { return error(http::status::not_found, "This invite does not work. It may have expired or been used already. Ask for a new one."); };
+    if (token.size() != 32 || !store_.has_invite(hash)) return gone();
+    if (path.empty()) return reply(http::status::ok, {{"passwords", passwords_}, {"google", google_ && google_->available(req)}});
+    if (path == "/google" && google_ && google_->available(req)) {
+        auto res = reply(http::status::ok, {{"ok", true}});
+        res.set(http::field::set_cookie, invite_cookie(req, token));
+        return res;
+    }
+    if (path != "/accept") return error(http::status::not_found, "No such endpoint.");
+    if (!passwords_) return error(http::status::forbidden, "Passwords are turned off on this site. Use Google to join.");
+    const auto email = email_field(body);
+    const auto password = new_password_field(body, "password", email);
+    if (!hashing_.try_acquire()) return busy();
+    Release release{hashing_};
+    const auto taken = [] { return error(http::status::conflict, "That email already has an account. Sign in instead."); };
+    if (email == root_) return taken();  // only the owner can add the root admin
+    const auto result = store_.accept_invite(hash, email, crypto::hash_password(password), {});
+    if (result != Accepted::yes) return result == Accepted::taken ? taken() : gone();
+    const auto user = store_.user_by_email(email);
+    if (!user) return busy();
+    alert("account created with an invite: " + email + " from " + api::visitor(req));
+    return start_session(req, *user, reply(http::status::created, {{"email", email}}));
+}
+
+std::optional<User> AccountsApi::accept_with_google(const Request& req, const GoogleSignIn::Identity& identity, std::string& problem) {
+    if (!hashing_.try_acquire()) {
+        problem = "failed";
+        return std::nullopt;
+    }
+    Release release{hashing_};
+    // Nobody knows this password. The admin page can give them one.
+    const auto result = identity.email == root_ ? Accepted::taken
+        : store_.accept_invite(crypto::sha256_hex(api::cookie(req, kInviteCookie)), identity.email, crypto::hash_password(crypto::random_hex(32)), identity.id);
+    if (result == Accepted::yes) {
+        alert("account created with an invite and Google: " + identity.email + " from " + api::visitor(req));
+        return store_.user_by_google(identity.id, identity.email);
+    }
+    problem = result == Accepted::taken ? "taken" : "invite";
+    alert("invite refused: " + identity.email + (result == Accepted::taken ? " already has an account" : " came with one that expired or was used") + ", from " + api::visitor(req));
+    return std::nullopt;
 }
 
 Response AccountsApi::logout(const Request& req) {

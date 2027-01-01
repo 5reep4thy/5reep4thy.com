@@ -1,6 +1,7 @@
-import { byName, element, formatSize, icon, keyOf, namesOf, request, urlOf } from "./api.js";
+import { byName, call, element, formatSize, icon, keyOf, namesOf, request, urlOf } from "./api.js";
 import { createTree } from "./tree.js";
 import { upload } from "./uploads.js";
+import { copy, showIn } from "./viewer.js";
 
 const $ = (selector) => document.querySelector(selector);
 const items = $("#items"), menu = $("#menu");
@@ -9,6 +10,7 @@ let folder = [];            // the one on screen
 let entries = [];           // what is in it, in the order shown
 let selected = new Set();   // names
 let anchor = null;          // where a Shift selection starts
+let reveal = null;          // what to select in the folder that opens next
 let touch = false;          // whether the last press was a finger
 const saved = (name, fallback) => { try { return localStorage.getItem(name) ?? fallback; } catch { return fallback; } };
 const save = (name, value) => { try { localStorage.setItem(name, value); } catch { /* private window */ } };
@@ -85,7 +87,7 @@ function select(names, focus = names.at(-1)) {
     open.tabIndex = item === stop ? 0 : -1;
   }
   const list = selection(), files = list.filter((entry) => !entry.folder);
-  const enabled = { download: list.length && files.length === list.length, rename: list.length === 1, move: list.length, delete: list.length };
+  const enabled = { download: list.length, share: list.length === 1 && files.length, rename: list.length === 1, move: list.length, delete: list.length };
   for (const button of document.querySelectorAll("[data-action]")) button.disabled = !enabled[button.dataset.action];
   const bytes = files.length ? ", " + formatSize(files.reduce((sum, entry) => sum + entry.size, 0)) : "";
   $("#count").textContent = list.length ? `${list.length} of ${entries.length} selected${bytes}`
@@ -131,9 +133,10 @@ function navigate() {
   } catch {
     folder = [];
   }
-  selected = new Set();
-  anchor = null;
+  selected = new Set(reveal ? [reveal] : []);
+  reveal = anchor = null;
   closeMenu();
+  stopSearch();
   $("#trail").replaceChildren(...["All files", ...folder].map((name, depth) => {
     const link = element("a", "", name);
     link.href = "#/" + keyOf(folder.slice(0, depth));
@@ -148,16 +151,134 @@ function navigate() {
 
 // ---- Actions
 
-function download(list) {
+// A folder comes as a zip.
+function download(list, from = folder) {
   list.forEach((entry, i) => setTimeout(() => { // browsers drop downloads started at the same moment
     const link = element("a");
-    link.href = urlOf([...folder, entry.name]);
-    link.download = entry.name;
+    link.href = urlOf([...from, entry.name]) + (entry.folder ? "/?zip" : "");
+    link.download = entry.name + (entry.folder ? ".zip" : "");
     link.click();
   }, i * 300));
 }
 
-const open = (entry) => (entry.folder ? go([...folder, entry.name]) : download([entry]));
+// Shows what the browser can show, and downloads the rest. The arrows in the preview go through `among`.
+function open(entry, from = folder, among = entries) {
+  if (entry.folder) return go([...from, entry.name]);
+  if (!entry.kind) return download([entry], from);
+  if (entry.kind === "pdf") return window.open(urlOf([...from, entry.name]) + "?view", "_blank", "noopener");
+  preview(entry, from, among.filter((other) => other.kind && other.kind !== "pdf"));
+}
+
+let previewed = null; // { entry, from, among }
+function preview(entry, from, among) {
+  previewed = { entry, from, among };
+  $("#preview-name").textContent = entry.name;
+  $("#preview-back").hidden = $("#preview-on").hidden = among.length < 2;
+  showIn($("#preview .viewer"), { ...entry, url: urlOf([...from, entry.name]) });
+  if (!$("#preview").open) $("#preview").showModal();
+}
+function step(by) {
+  const { entry, from, among } = previewed;
+  if (among.length > 1) preview(among.at((among.indexOf(entry) + by) % among.length), from, among);
+}
+$("#preview-back").addEventListener("click", () => step(-1));
+$("#preview-on").addEventListener("click", () => step(1));
+$("#preview-download").addEventListener("click", () => download([previewed.entry], previewed.from));
+$("#preview").addEventListener("close", () => $("#preview .viewer").replaceChildren()); // stops a video
+$("#preview").addEventListener("keydown", (event) => {
+  if (event.target.matches("video, audio, pre") || !["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+  step(event.key === "ArrowLeft" ? -1 : 1);
+  event.preventDefault();
+});
+
+function share([entry]) {
+  const path = keyOf([...folder, entry.name]);
+  $("#share-title").textContent = `Share “${entry.name}”`;
+  ask($("#share-dialog"), async ({ days }) => {
+    const { token, origin } = await call("shares", { body: { path, days: Number(days.value) } });
+    $("#link-text").textContent = `${origin || location.origin}/s/#${token}`;
+    $("#link-copy").textContent = "Copy";
+    $("#link-dialog").showModal();
+  });
+}
+$("#link-copy").addEventListener("click", ({ target }) => copy($("#link-text").textContent, target, $("#link-text")));
+$("#link-dialog").addEventListener("close", () => { $("#link-text").textContent = ""; });
+
+async function showLinks() {
+  const problem = $("#links-dialog .form-error"), list = $("#links");
+  problem.hidden = true;
+  if (!$("#links-dialog").open) {
+    list.replaceChildren();
+    $("#links-dialog").showModal();
+  }
+  try {
+    const { links } = await call("shares");
+    list.replaceChildren(...links.map(({ id, path, mine, expiresAt }) => {
+      const item = element("li"), text = element("div"), end = element("button", "tool", "End link");
+      const until = new Date(expiresAt * 1000).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+      text.append(element("strong", "", path), element("p", "hint", `Works until ${until}${mine ? ", made by you" : ""}`));
+      end.setAttribute("aria-label", `End the link to ${path}`);
+      end.addEventListener("click", async () => {
+        end.disabled = true;
+        try { await call("shares/end", { body: { id } }); } catch (error) { notice(error.message, true); }
+        showLinks();
+      });
+      item.append(text, end);
+      return item;
+    }));
+    if (!links.length) list.append(element("li", "hint", "No links right now. Select a file and choose Share link."));
+  } catch (error) {
+    problem.textContent = error.message;
+    problem.hidden = false;
+  }
+}
+$("#show-links").addEventListener("click", showLinks);
+
+// ---- Search, in the names of everything
+
+let searchTimer, asked = 0;
+function stopSearch() {
+  clearTimeout(searchTimer);
+  asked++;
+  $("#search").value = "";
+  showResults(null);
+}
+function showResults(found, more = false) {
+  $("#results").hidden = !found;
+  $(".panes").hidden = $(".actions").hidden = !!found;
+  if (!found) return select([...selected]);
+  const files = found.map((entry) => ({ ...entry, from: entry.path.split("/").slice(0, -1) }));
+  $("#results").replaceChildren(...files.map((entry) => {
+    const item = element("li"), main = element("button", "found"), text = element("span", "name", entry.name);
+    text.append(element("span", "where", ["All files", ...entry.from].join(" / ")));
+    main.append(icon(entry.folder ? "folder" : "file"), text, element("span", "size", entry.folder ? "Folder" : formatSize(entry.size)));
+    main.addEventListener("click", () => open(entry, entry.from, [entry]));
+    const place = element("button", "tool", "Show in folder");
+    place.addEventListener("click", () => {
+      reveal = entry.name;
+      if (keyOf(entry.from) === keyOf(folder)) navigate();
+      else go(entry.from);
+    });
+    item.append(main, place);
+    return item;
+  }));
+  $("#count").textContent = !files.length ? "Nothing found." : more ? `The first ${files.length} found. Add a word to narrow it down.` : files.length === 1 ? "1 found" : `${files.length} found`;
+}
+async function search() {
+  const words = $("#search").value.trim(), mine = ++asked;
+  if (!words) return showResults(null);
+  try {
+    const { entries: found, more } = await call("files/?search=" + encodeURIComponent(words));
+    if (mine === asked) showResults(found.sort((a, b) => byName(a.name, b.name)), more);
+  } catch (error) {
+    if (mine === asked) notice(error.message, true);
+  }
+}
+$("#search").addEventListener("input", () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(search, 250);
+});
+$("#search").addEventListener("keydown", (event) => { if (event.key === "Escape") { stopSearch(); event.preventDefault(); } });
 
 // Shows a dialog until `work` succeeds or it is closed. Errors appear inside it.
 function ask(dialog, work) {
@@ -250,7 +371,7 @@ function remove(list) {
 }
 
 const actions = {
-  download, move, delete: remove,
+  download, share, move, delete: remove,
   rename: ([entry]) => rename(entry),
 };
 for (const button of document.querySelectorAll("[data-action]"))
@@ -280,8 +401,9 @@ function itemMenu(name, x, y) {
   if (!selected.has(name)) select([name]);
   anchor = name;
   const list = selection(), [first] = list, choices = [];
-  if (list.length === 1 && first.folder) choices.push(["Open", () => open(first)]);
-  if (!list.some((entry) => entry.folder)) choices.push(["Download", () => download(list)]);
+  if (list.length === 1 && (first.folder || first.kind)) choices.push(["Open", () => open(first)]);
+  choices.push(["Download", () => download(list)]);
+  if (list.length === 1 && !first.folder) choices.push(["Share link", () => share(list)]);
   if (list.length === 1) choices.push(["Rename", () => rename(first)]);
   choices.push(["Move", () => move(list)], ["Delete", () => remove(list)]);
   openMenu(x, y, choices);

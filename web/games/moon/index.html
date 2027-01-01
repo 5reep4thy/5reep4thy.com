@@ -63,6 +63,7 @@
         <p>Now and then an alien turns up. They go for whoever is nearest, but never come to the base. If you go down, someone has 40 seconds to help you up. Your suit holds nine minutes of oxygen, and refills at the base or in a rover.</p>
         <p>The rockets to the left of the landing pad go to the space station. <span class="keyboard">Hold W to climb, then fly where you look: S brakes, A and D slide, Space and Shift go up and down. V shows the docking camera.</span><span class="touch-only">Push the stick up to climb, then fly where you look. The arrows go up and down, and the eye shows the docking camera.</span> To dock, line up with a green ring, face it straight on and touch it at less than 2 m/s. <span class="keyboard">Hold Shift near the ground to land.</span><span class="touch-only">Hold the down arrows near the ground to land.</span></p>
         <p>The way into the station is at the back of its hangar. Float through the garden, the laboratory, the quarters, the observatory, the ball court and the command deck, and try whatever has a name on it.</p>
+        <p>A lift south-east of the base goes down into the tunnels. It is dark there, so switch on your torch <span class="keyboard">with F</span>. There is no map: your chart shows only where you, or crewmates in touch with you, have been. The radio reaches about 40 m, and further over crewmates or posts that are switched on. Go together: the short way has a door that one person holds open for another.</p>
       </details>
     </div>
   </main>
@@ -107,14 +108,16 @@
       <form hidden><input name="text" maxlength="160" autocomplete="off" aria-label="Message to the crew" placeholder="Message the crew"></form>
     </section>
 
+    <p id="signal" hidden><b></b> <span></span></p>
     <canvas id="mini" width="200" height="200" aria-hidden="true"></canvas>
 
     <div id="touch" hidden>
       <div id="stick" aria-hidden="true"><b></b><div><i></i></div></div>
-      <!-- data-modes: when each shows. 0 on foot, 1 driving, 2 riding, 3 flying a rocket, 4 riding in one, 5 at the station -->
+      <!-- data-modes: when each shows. 0 on foot, 1 driving, 2 riding, 3 flying a rocket, 4 riding in one, 5 at the station, 6 in the tunnels -->
+      <button type="button" class="fire torch" data-press="2" data-modes="6">Torch</button>
       <button type="button" class="fire" data-hold="16" data-modes="0 2 5" aria-label="Fire"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="full" d="M14.5 3.5c3-1.2 5-1 6-0 1 1 1.200 3 0 6l-9 9-6-6zM4.300 13.700l6 6-1.800 1.800-6-6z"/></svg></button>
       <button type="button" class="fire left" data-hold="16" data-modes="0 2 5" aria-label="Fire"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="full" d="M14.5 3.5c3-1.2 5-1 6-0 1 1 1.200 3 0 6l-9 9-6-6zM4.300 13.700l6 6-1.800 1.800-6-6z"/></svg></button>
-      <button type="button" class="jump" data-hold="2" data-modes="0" aria-label="Jump, hold for the jetpack"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l7-7 7 7M5 19l7-7 7 7"/></svg></button>
+      <button type="button" class="jump" data-hold="2" data-modes="0 6" aria-label="Jump, hold for the jetpack"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l7-7 7 7M5 19l7-7 7 7"/></svg></button>
       <button type="button" class="jump" data-hold="2" data-modes="3 5" aria-label="Up"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l7-7 7 7M5 19l7-7 7 7"/></svg></button>
       <button type="button" class="low" data-hold="1" data-modes="3 5" aria-label="Down"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5l7 7 7-7M5 12l7 7 7-7"/></svg></button>
       <button type="button" class="brake" data-hold="2" data-modes="1">Brake</button>
@@ -139,7 +142,7 @@
 
   <dialog id="map" aria-label="Map">
     <canvas width="1024" height="1024"></canvas>
-    <p>Click the map to point a place out to the crew. <button type="button" class="quiet" data-close>Close</button></p>
+    <p><span id="map-text">Click the map to point a place out to the crew.</span> <button type="button" class="quiet" data-close>Close</button></p>
   </dialog>
 
   <dialog id="records" aria-labelledby="records-title">

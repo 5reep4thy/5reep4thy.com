@@ -5,6 +5,7 @@
 #include "crypto.h"
 
 #include <algorithm>
+#include <ctime>
 #include <utility>
 
 namespace http = boost::beast::http;
@@ -43,7 +44,9 @@ Response AdminApi::handle(const Request& req, std::string_view path) {
 }
 
 Response AdminApi::overview() {
-    json::array people, lines;
+    json::array people, lines, invites;
+    for (const auto& invite : store_.invites())
+        invites.push_back({{"id", invite.id}, {"note", invite.note}, {"createdAt", invite.created_at}, {"expiresAt", invite.expires_at}});
     for (const auto& user : store_.users()) {
         const auto player = store_.moon_player(user.id);
         people.push_back({{"id", user.id}, {"email", user.email}, {"createdAt", user.created_at}, {"google", user.google},
@@ -56,7 +59,7 @@ Response AdminApi::overview() {
     std::error_code failed;
     const auto disk = std::filesystem::space(files_, failed);
     const auto up = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - started_).count();
-    return reply(http::status::ok, {{"people", std::move(people)}, {"events", std::move(lines)},
+    return reply(http::status::ok, {{"people", std::move(people)}, {"invites", std::move(invites)}, {"events", std::move(lines)},
                                     {"server", {{"seconds", static_cast<std::int64_t>(up)}, {"players", players_()},
                                                 {"diskFree", failed ? 0 : static_cast<std::int64_t>(disk.available)},
                                                 {"diskSize", failed ? 0 : static_cast<std::int64_t>(disk.capacity)},
@@ -81,6 +84,26 @@ Response AdminApi::change(const Request& req, std::string_view path, const User&
             return error(http::status::conflict, "That email already has an account.");
         alert("account added: " + *email + by);
         return reply(http::status::created, {{"email", *email}, {"password", password}});
+    }
+
+    if (path == "invite") {
+        const auto *note = field("note"), *days = field("days");
+        if (!note || !note->is_string() || !days || !days->is_int64()) return error(http::status::bad_request, "Missing field: note or days");
+        const std::string whom(note->get_string());
+        if (whom.size() > 100) return error(http::status::bad_request, "That note is too long.");
+        if (days->get_int64() < 1 || days->get_int64() > 30) return error(http::status::bad_request, "An invite can last 1 to 30 days.");
+        const auto token = crypto::random_hex(16);
+        const std::int64_t until = std::time(nullptr) + days->get_int64() * 24 * 3600;
+        store_.add_invite(crypto::sha256_hex(token), whom, until);
+        alert("invite made" + (whom.empty() ? "" : " for " + json::serialize(json::value(whom))) + by);
+        return reply(http::status::created, {{"token", token}, {"origin", accounts_.origin()}, {"expiresAt", until}});
+    }
+    if (path == "invite-end") {
+        const auto* id = field("id");
+        if (!id || !id->is_string()) return error(http::status::bad_request, "Missing field: id");
+        if (!store_.delete_invite(std::string(id->get_string()))) return error(http::status::not_found, "That invite was used or has ended.");
+        alert("invite ended" + by);
+        return reply(http::status::ok, {{"ok", true}});
     }
 
     const auto* id = field("id");

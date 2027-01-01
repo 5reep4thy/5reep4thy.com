@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>You are invited</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/account/account.css">
+  <script type="module" src="/backdrop.js"></script>
+  <script type="module" src="/invite/invite.js"></script>
+</head>
+<body class="account">
+  <canvas id="sky" aria-hidden="true"></canvas>
+  <header class="bar">
+    <a class="brand" href="/"><img src="/favicon.svg" alt="" width="30" height="30">5reep4thy</a>
+    <a href="/account/">Sign in</a>
+  </header>
+  <main>
+    <h1>You are invited</h1>
+    <p id="about" role="status">One moment.</p>
+    <form id="join" hidden>
+      <div id="google" hidden>
+        <button type="button" class="primary" id="with-google">Join with Google</button>
+        <p class="hint">Your Google account's email becomes your account here. Nothing else is read from it.</p>
+        <p id="or" hidden>or choose a password</p>
+      </div>
+      <div id="by-password" hidden>
+        <label>Email <input name="email" type="email" autocomplete="username" maxlength="254" required></label>
+        <label>Password <input name="password" type="password" autocomplete="new-password" minlength="12" required></label>
+        <p class="hint">At least 12 characters. A few unrelated words work well.</p>
+        <label>Repeat password <input name="repeat" type="password" autocomplete="new-password" required></label>
+        <button class="primary">Create account</button>
+      </div>
+      <p class="form-error" role="alert" hidden></p>
+    </form>
+  </main>
+</body>
+</html>

@@ -128,7 +128,7 @@ asio::awaitable<bool> send(Stream& stream, http::response<Body>& res, bool heade
         auto [error, size] = co_await http::async_write_header(stream, serializer, use_tuple);
         co_return !error;
     }
-    constexpr auto timeout = std::is_same_v<Body, http::file_body> ? kDownloadTimeout : kTimeout;
+    constexpr auto timeout = std::is_same_v<Body, SourceBody> ? kDownloadTimeout : kTimeout;
     while (!serializer.is_done()) {
         stream.expires_after(timeout);
         auto [error, size] = co_await http::async_write_some(stream, serializer, use_tuple);
@@ -315,6 +315,22 @@ asio::awaitable<void> accept(tcp::acceptor acceptor, std::shared_ptr<Site> site)
 }
 
 }  // namespace
+
+boost::optional<std::pair<asio::const_buffer, bool>> SourceBody::writer::get(beast::error_code& error) {
+    error = {};
+    if (body_.left == 0) return boost::none;
+    try {
+        body_.source->next(piece_);
+        if (piece_.empty() || piece_.size() > body_.left) throw std::runtime_error("a download is not as long as promised");
+    } catch (const std::exception& e) {
+        // The visitor sees the download break off, rather than a file with something missing.
+        api::log(std::string("download broken off: ") + e.what());
+        error = make_error_code(boost::system::errc::io_error);
+        return boost::none;
+    }
+    body_.left -= piece_.size();
+    return {{asio::const_buffer(piece_.data(), piece_.size()), body_.left > 0}};
+}
 
 bool is_local_request(const RequestHeader& req) {
     std::string_view host = req[http::field::host];

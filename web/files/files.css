@@ -97,7 +97,34 @@ dialog h2 { overflow-wrap: anywhere; }
 dialog .buttons { display: flex; gap: 0.75rem; }
 #destinations { max-height: 16rem; overflow: auto; padding: 0.5rem; background: var(--space); border: 1px solid #5d6d88; border-radius: 6px; }
 
+#search { flex: 0 1 14rem; min-width: 8rem; font: inherit; padding: 0.45rem 0.7rem; color: var(--starlight); background: var(--space); border: 1px solid #5d6d88; border-radius: 6px; }
+[hidden].panes, [hidden].actions, #results[hidden] { display: none; }
+#results { list-style: none; margin: 0; padding: 0.5rem; min-height: 26rem; }
+#results li { display: flex; align-items: center; gap: 0.5rem; border-radius: 6px; }
+#results li:hover { background: #1a2538; }
+.found { flex: 1; min-width: 0; display: grid; grid-template-columns: 1.8rem 1fr auto; align-items: center; gap: 0 0.9rem; padding: 0.5rem 0.6rem; text-align: left; background: none; border: 0; border-radius: 6px; }
+.found .icon { width: 1.6rem; height: 1.6rem; }
+.found .name { min-width: 0; overflow-wrap: anywhere; }
+.found .where { display: block; color: var(--dim); font-size: 0.875rem; }
+
+#preview { width: min(72rem, 100vw - 2rem); padding: 0.75rem 1rem 1rem; }
+.preview-bar { display: flex; align-items: center; gap: 0.25rem; margin-bottom: 0.75rem; }
+.preview-bar h2 { flex: 1; min-width: 0; margin: 0; font-size: 1.0625rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.viewer { display: grid; place-items: center; min-height: 12rem; }
+.viewer img, .viewer video { max-width: 100%; max-height: 78vh; border-radius: 4px; }
+.viewer audio { width: min(100%, 34rem); }
+.viewer pre { width: 100%; max-height: 76vh; margin: 0; padding: 1rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.875rem; line-height: 1.5; background: var(--space); border-radius: 6px; box-sizing: border-box; }
+#share-dialog select { font: inherit; color: var(--starlight); background: var(--space); border: 1px solid #5d6d88; border-radius: 6px; padding: 0.4rem 0.5rem; }
+#link-text { display: block; margin: 1rem 0; overflow-wrap: anywhere; user-select: all; }
+#links { list-style: none; margin: 1rem 0; padding: 0; max-height: 20rem; overflow: auto; }
+#links li { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 0.6rem 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+#links .tool { flex: none; }
+
 @media (max-width: 760px) {
+  #search { flex: 1 1 100%; }
+  #results li { flex-wrap: wrap; }
+  .preview-bar { flex-wrap: wrap; }
+  .preview-bar h2 { flex-basis: 100%; }
   .panes { grid-template-columns: 1fr; min-height: 18rem; }
   #tree { display: none; }
   #items.grid { grid-template-columns: repeat(auto-fill, minmax(6.75rem, 1fr)); }

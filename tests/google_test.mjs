@@ -166,6 +166,40 @@ try {
     assert.match(log, /signed in with Google: pat@example\.com/);
     for (const word of [SECRET, "4/abc", "4%2F"]) assert.ok(!log.includes(word));
   };
+  tests["an invite makes an account with Google, once"] = async () => {
+    const post = (path, body, cookies) => call("/api/" + path, { method: "POST", cookies, body: JSON.stringify(body) });
+    const read = (res) => JSON.parse(res.text.split("\r\n\r\n")[1]);
+    const boss = "boss@example.com";
+    add(boss);
+    await stop();
+    await start({ SITE_PASSWORD_LOGIN: "off", SITE_ROOT_ADMIN: boss });
+    const root = { site_session: (await signIn({ sub: "2001", email: boss })).set.site_session };
+    const invite = async () => read(await post("admin/invite", { note: "", days: 7 }, root)).token;
+    const token = await invite(), other = await invite();
+    const join = async (who, use) => {
+      const kept = await post("invite/google", { token: use });
+      if (kept.status !== 200) return kept;
+      assert.match(kept.text, /site_invite=[0-9a-f]{32}; Path=\/api\/google; HttpOnly; SameSite=Lax/);
+      person = who;
+      twist = {};
+      const { cookies, state } = await begin();
+      return call(`/api/google/callback?state=${state}&code=4%2Fabc`, { cookies: { ...cookies, site_invite: kept.set.site_invite } });
+    };
+    refused(await signIn({ sub: "3001", email: "asha@example.com" }), "not-added", "without the invite");
+    assert.deepEqual([read(await post("invite", { token })).passwords, read(await post("invite", { token })).google], [false, true]);
+    assert.equal((await post("invite/accept", { token, email: "asha@example.com", password })).status, 403);
+    const res = await join({ sub: "3001", email: "asha@example.com" }, token);
+    assert.equal((await session(res)).email, "asha@example.com");
+    assert.equal(res.set.site_invite, "", "forgotten again");
+    assert.equal((await post("invite", { token })).status, 404);
+    assert.equal((await session(await signIn({ sub: "3001", email: "asha@example.com" }))).signedIn, true, "later without it");
+    // Someone who has an account already just signs in, and the invite is still good.
+    assert.equal((await session(await join({ sub: "3001", email: "asha@example.com" }, other))).signedIn, true);
+    assert.equal((await post("invite", { token: other })).status, 200);
+    for (const one of [token, other]) assert.ok(!log.includes(one));
+    await stop();
+    await start();
+  };
   tests["with passwords off, Google is the only way in"] = async () => {
     const post = (path, body, cookies) => call("/api/" + path, { method: "POST", cookies, body: JSON.stringify(body) });
     const login = { email: "pat@example.com", password };

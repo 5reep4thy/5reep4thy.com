@@ -49,6 +49,7 @@ private:
 
 constexpr std::int64_t kSessionIdle = 14 * 24 * 3600;
 constexpr std::int64_t kSessionMax = 30 * 24 * 3600;
+constexpr std::int64_t kMostShares = 1000;
 
 User read_user(const Statement& q) { return {q.integer(0), q.text(1), q.text(2), q.integer(3), {}, false, 0, 0}; }
 
@@ -85,6 +86,12 @@ Store::Store(const std::filesystem::path& file) {
     add_column("users", "admin", "INTEGER NOT NULL DEFAULT 0");
     add_column("sessions", "device", "TEXT NOT NULL DEFAULT ''");
     exec("CREATE UNIQUE INDEX IF NOT EXISTS users_google ON users(google_id)");
+    exec("CREATE TABLE IF NOT EXISTS shares ("
+         " token_hash TEXT PRIMARY KEY, path TEXT NOT NULL, mark TEXT NOT NULL,"
+         " user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,"
+         " created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)");
+    exec("CREATE TABLE IF NOT EXISTS invites ("
+         " token_hash TEXT PRIMARY KEY, note TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)");
     exec("CREATE TABLE IF NOT EXISTS moon_players ("
          " user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,"
          " name TEXT NOT NULL UNIQUE COLLATE NOCASE, colour INTEGER NOT NULL,"
@@ -268,6 +275,105 @@ std::int64_t Store::delete_devices(std::int64_t user_id, const std::string& but)
     Statement q(db_, "DELETE FROM sessions WHERE user_id = ? AND substr(token_hash, 1, 16) <> ?");
     q.bind(1, user_id).bind(2, but).step();
     return sqlite3_changes(db_);
+}
+
+bool Store::add_share(const std::string& token_hash, const Share& share) {
+    const std::int64_t now = std::time(nullptr);
+    std::lock_guard lock(mutex_);
+    Statement expired(db_, "DELETE FROM shares WHERE expires_at <= ?");
+    expired.bind(1, now).step();
+    Statement q(db_, "INSERT INTO shares SELECT ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM shares) < ?");
+    q.bind(1, token_hash).bind(2, share.path).bind(3, share.mark).bind(4, share.user_id).bind(5, now).bind(6, share.expires_at).bind(7, kMostShares).step();
+    return sqlite3_changes(db_) == 1;
+}
+
+std::optional<Share> Store::share(const std::string& token_hash) {
+    std::lock_guard lock(mutex_);
+    Statement q(db_, "SELECT substr(token_hash, 1, 16), path, mark, user_id, created_at, expires_at FROM shares WHERE token_hash = ? AND expires_at > ?");
+    if (!q.bind(1, token_hash).bind(2, std::int64_t{std::time(nullptr)}).step()) return std::nullopt;
+    return Share{q.text(0), q.text(1), q.text(2), q.integer(3), q.integer(4), q.integer(5)};
+}
+
+std::vector<Share> Store::shares() {
+    std::lock_guard lock(mutex_);
+    Statement q(db_, "SELECT substr(token_hash, 1, 16), path, mark, user_id, created_at, expires_at FROM shares WHERE expires_at > ? ORDER BY created_at DESC, rowid DESC");
+    q.bind(1, std::int64_t{std::time(nullptr)});
+    std::vector<Share> out;
+    while (q.step()) out.push_back({q.text(0), q.text(1), q.text(2), q.integer(3), q.integer(4), q.integer(5)});
+    return out;
+}
+
+bool Store::delete_share(const std::string& id) {
+    std::lock_guard lock(mutex_);
+    Statement q(db_, "DELETE FROM shares WHERE substr(token_hash, 1, 16) = ?");
+    q.bind(1, id).step();
+    return sqlite3_changes(db_) > 0;
+}
+
+void Store::move_shares(const std::string& from, const std::string& to) {
+    std::lock_guard lock(mutex_);
+    Statement q(db_, "UPDATE shares SET path = ?2 || substr(path, length(?1) + 1) WHERE path = ?1 OR substr(path, 1, length(?1) + 1) = ?1 || '/'");
+    q.bind(1, from).bind(2, to).step();
+}
+
+void Store::delete_shares(const std::string& path) {
+    std::lock_guard lock(mutex_);
+    Statement q(db_, "DELETE FROM shares WHERE path = ?1 OR substr(path, 1, length(?1) + 1) = ?1 || '/'");
+    q.bind(1, path).step();
+}
+
+void Store::add_invite(const std::string& token_hash, const std::string& note, std::int64_t expires_at) {
+    const std::int64_t now = std::time(nullptr);
+    std::lock_guard lock(mutex_);
+    Statement expired(db_, "DELETE FROM invites WHERE expires_at <= ?");
+    expired.bind(1, now).step();
+    Statement q(db_, "INSERT INTO invites VALUES (?, ?, ?, ?)");
+    q.bind(1, token_hash).bind(2, note).bind(3, now).bind(4, expires_at).step();
+}
+
+bool Store::has_invite(const std::string& token_hash) {
+    std::lock_guard lock(mutex_);
+    Statement q(db_, "SELECT 1 FROM invites WHERE token_hash = ? AND expires_at > ?");
+    return q.bind(1, token_hash).bind(2, std::int64_t{std::time(nullptr)}).step();
+}
+
+std::vector<Invite> Store::invites() {
+    std::lock_guard lock(mutex_);
+    Statement q(db_, "SELECT substr(token_hash, 1, 16), note, created_at, expires_at FROM invites WHERE expires_at > ? ORDER BY created_at DESC, rowid DESC");
+    q.bind(1, std::int64_t{std::time(nullptr)});
+    std::vector<Invite> out;
+    while (q.step()) out.push_back({q.text(0), q.text(1), q.integer(2), q.integer(3)});
+    return out;
+}
+
+bool Store::delete_invite(const std::string& id) {
+    std::lock_guard lock(mutex_);
+    Statement q(db_, "DELETE FROM invites WHERE substr(token_hash, 1, 16) = ?");
+    q.bind(1, id).step();
+    return sqlite3_changes(db_) > 0;
+}
+
+Accepted Store::accept_invite(const std::string& token_hash, const std::string& email, const std::string& password_hash, const std::string& google_id) {
+    const std::int64_t now = std::time(nullptr);
+    std::lock_guard lock(mutex_);
+    exec("BEGIN IMMEDIATE");
+    try {
+        auto result = Accepted::expired;
+        {
+            Statement use(db_, "DELETE FROM invites WHERE token_hash = ? AND expires_at > ?");
+            use.bind(1, token_hash).bind(2, now).step();
+            if (sqlite3_changes(db_) == 1) {
+                Statement q(db_, "INSERT OR IGNORE INTO users (email, password_hash, created_at, email_by_owner, google_id) VALUES (?, ?, ?, ?, NULLIF(?, ''))");
+                q.bind(1, email).bind(2, password_hash).bind(3, now).bind(4, std::int64_t{!google_id.empty()}).bind(5, google_id).step();
+                result = sqlite3_changes(db_) == 1 ? Accepted::yes : Accepted::taken;
+            }
+        }
+        exec(result == Accepted::yes ? "COMMIT" : "ROLLBACK");
+        return result;
+    } catch (...) {
+        sqlite3_exec(db_, "ROLLBACK", nullptr, nullptr, nullptr);
+        throw;
+    }
 }
 
 std::optional<MoonPlayer> Store::moon_player(std::int64_t user_id) {
