@@ -9,6 +9,9 @@
 
 // Stops the game with a message for the player.
 [[noreturn]] void fail(const std::string& why);
+// Whether the computer has taken the graphics away, as it may do after sleep or when it runs short.
+// Nothing works then, until they come back empty.
+bool graphics_lost();
 
 class Program {
 public:

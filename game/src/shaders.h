@@ -278,7 +278,9 @@ out vec4 color; uniform sampler2D source; uniform float rate;
 void main() {
   float sum = 0.0, all = 0.01;
   for (int y = 0; y < 12; y++) for (int x = 0; x < 12; x++) {
-    vec3 c = textureLod(source, (vec2(x, y) + 0.5) / 12.0, 0.0).rgb; float l = min(dot(c, vec3(0.3, 0.6, 0.1)), 3.0), w = l + 0.02;
+    vec3 c = textureLod(source, (vec2(x, y) + 0.5) / 12.0, 0.0).rgb; float l = dot(c, vec3(0.3, 0.6, 0.1));
+    if (isnan(l) || isinf(l)) continue;  // one broken pixel would stay in here for good
+    l = min(l, 3.0); float w = l + 0.02;
     sum += l * w, all += w;
   }
   color = vec4(vec3(sum / all), rate);
@@ -365,7 +367,7 @@ void main() {
   float cloud = noise(d * 7.0) * 0.5 + noise(d * 15.0) * 0.3 + noise(d * 33.0) * 0.2;
   float band = exp(-b * b / 0.028) * (0.25 + 1.1 * cloud), lane = exp(-b * b / 0.002) * smoothstep(0.4, 0.65, cloud);
   c += mix(vec3(0.018, 0.022, 0.036), vec3(0.04, 0.032, 0.026), 0.5 + 0.5 * d.x) * band * (1.0 - 0.75 * lane);
-  float s = dot(d, sun), off = acos(min(s, 1.0));
+  float s = dot(d, sun), off = acos(clamp(s, -1.0, 1.0));
   c += vec3(1.0, 0.95, 0.86) * (70.0 * (1.0 - smoothstep(0.0075, 0.0095, off)) + 0.9 * exp(-off * 55.0) + 0.07 * exp(-off * 9.0));
   const float R = 0.052;
   float e = dot(d, earth), miss = sqrt(max(0.0, 1.0 - e * e));
@@ -405,7 +407,7 @@ void main() { float d = length(gl_PointCoord - 0.5) * 2.0; color = vec4(vColor *
 
 inline constexpr const char* kDownFragment = R"(
 in vec2 vNdc; out vec4 color; uniform sampler2D source; uniform vec2 texel; uniform float first;
-vec3 take(vec2 uv) { vec3 c = min(texture(source, uv).rgb, vec3(24.0)); return first > 0.5 ? c * smoothstep(0.9, 2.4, max(c.r, max(c.g, c.b))) : c; }
+vec3 take(vec2 uv) { vec3 c = min(texture(source, uv).rgb, vec3(24.0)); if (isnan(c.r + c.g + c.b)) c = vec3(0.0); return first > 0.5 ? c * smoothstep(0.9, 2.4, max(c.r, max(c.g, c.b))) : c; }
 void main() {
   vec2 uv = vNdc * 0.5 + 0.5;
   color = vec4(take(uv) * 0.5 + (take(uv + texel) + take(uv - texel) + take(uv + vec2(texel.x, -texel.y)) + take(uv + vec2(-texel.x, texel.y))) * 0.125, 1.0);
@@ -475,6 +477,7 @@ void main() {
   }
   float seenLight = texture(exposure, vec2(0.5)).r;
   c *= mix(1.0, clamp(pow(0.55 / max(seenLight, 0.05), 0.55), 0.6, 1.2), day);
+  if (day > 0.0) c *= 1.0 + 0.6 * (1.0 - smoothstep(0.3, 0.9, day));  // eyes get used to the night
 #endif
   float rim = pow(pow(abs(vNdc.x) * 0.93, 5.0) + pow(abs(vNdc.y) * 0.95, 5.0), 0.2);
   if (visor > 0.0) {

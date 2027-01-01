@@ -99,6 +99,10 @@ Renderer::Renderer(bool light) : light_(light), shadow_size_(0), track_size_(lig
     hdr_ = emscripten_webgl_enable_extension(context, "EXT_color_buffer_float") || emscripten_webgl_enable_extension(context, "EXT_color_buffer_half_float");
     const bool sharp = emscripten_webgl_enable_extension(context, "EXT_texture_filter_anisotropic");
 
+    GLint sides[2] = {4096, 4096};
+    glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE, &sides[0]), glGetIntegerv(GL_MAX_TEXTURE_SIZE, &sides[1]);
+    largest_ = std::max(1024, std::min(sides[0], sides[1]));
+
     earth_ = normalize({-0.42f, 0.42f, -0.8f});
 
     ground_[0] = Program(shaders::kTerrainVertex, with_light(shaders::kTerrainFragment).c_str());
@@ -227,6 +231,7 @@ void Renderer::resize() {
     double css_width = 0, css_height = 0;
     emscripten_get_element_css_size("#game", &css_width, &css_height);
     dpr_ = static_cast<float>(std::min(emscripten_get_device_pixel_ratio(), static_cast<double>(light_ ? std::min(kQualities[quality_].most, 1.5f) : kQualities[quality_].most))) * kQualities[quality_].sharpness * scale_;
+    dpr_ = std::min(dpr_, static_cast<float>(largest_ / std::max({css_width, css_height, 1.0})));
     const int width = std::max(16, static_cast<int>(css_width * dpr_)), height = std::max(16, static_cast<int>(css_height * dpr_));
     if (width == width_ && height == height_) return;
     width_ = width, height_ = height;
@@ -251,7 +256,7 @@ void Renderer::resize() {
     glBindRenderbuffer(GL_RENDERBUFFER, sharp_depth_);
     glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_DEPTH_COMPONENT24, width, height);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, sharp_depth_);
-    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE && !graphics_lost()) {
         if (!hdr_) fail("The graphics driver could not set up the picture. Reload the page to try again.");
         hdr_ = false;
         width_ = 0;

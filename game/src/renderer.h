@@ -99,6 +99,7 @@ private:
 
     const bool light_;
     bool hdr_ = false;
+    int largest_ = 4096;  // that the graphics card can draw on, in pixels
     int width_ = 0, height_ = 0, quality_ = -1, cascades_used_ = 3;
     Vec3 shadow_ends_;
     float bend_ = 0, far_mix_ = 0;

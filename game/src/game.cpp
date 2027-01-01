@@ -19,6 +19,7 @@
 #include <world.h>
 
 #include <emscripten.h>
+#include <emscripten/html5.h>
 
 #include <deque>
 #include <map>
@@ -118,6 +119,14 @@ public:
             ui::message(connected ? R"({"type":"connected"})" : R"({"type":"disconnected"})");
         };
         last_ = emscripten_get_now() / 1000;
+        emscripten_set_webglcontextlost_callback("#game", this, false, [](int, const void*, void* self) {
+            static_cast<Game*>(self)->lose_graphics();
+            return true;  // that they are wanted back
+        });
+        emscripten_set_webglcontextrestored_callback("#game", this, false, [](int, const void*, void* self) {
+            static_cast<Game*>(self)->restore_graphics();
+            return true;
+        });
     }
 
     void frame();
@@ -131,7 +140,7 @@ public:
         quality_ = light_ && level == 2 ? 1 : level;  // the best is too much for a phone
         renderer_.set_quality(quality_);
         renderer_.set_scale(scale_ = 1);
-        settled_ = 0, slow_ = 0.016f;
+        pace_ = {};
     }
     // How the player sees the world. `angle` is how much they see from top to bottom, in degrees,
     // and `motion` how much walking moves the picture, from 0 to 1.
@@ -150,6 +159,16 @@ public:
     void point_at(float x, float z) { net_.send(Writer(ToServer::ping).put(x).put(z).take()); }
 
 private:
+    void lose_graphics() { lost_ = true, tell("graphics", ",\"lost\":true"); }
+    // All that was on the graphics card is gone, so everything on it is made again.
+    void restore_graphics() {
+        std::destroy_at(&renderer_);
+        std::construct_at(&renderer_, light_);
+        renderer_.set_quality(quality_);
+        renderer_.set_scale(scale_);
+        terrain_ = std::make_unique<Terrain>();
+        lost_ = false, restoring_ = true, pace_ = {};
+    }
     void receive(Reader& in);
     void receive_snapshot(Reader& in);
     void receive_tasks(Reader& in);
@@ -269,7 +288,13 @@ private:
     ui::Prompt prompt_ = ui::Prompt::none;
     float prompt_value_ = 0, prompt_progress_ = 0;
 
-    float slow_ = 0, scale_ = 1, settled_ = 0;
+    bool lost_ = false, restoring_ = false;  // the graphics
+    float scale_ = 1;
+    struct Pace {
+        float span = 0, before = 0, from = 1;  // before, from: how slow and how sharp it was before giving up pixels
+        int frames = 0, skip = 2, lowered = 0, good = 0, wait = 6, held = 0;
+        bool raised = false;
+    } pace_;
     std::vector<ui::Label> labels_;
 };
 
@@ -1613,15 +1638,31 @@ void Game::report() {
     ui::show(f, labels_.data());
 }
 
-// Draws fewer pixels on a machine that cannot keep up.
+// Draws fewer pixels on a machine that cannot keep up, and more again once it can.
 void Game::adapt(float dt) {
-    settled_ += dt;
-    if (settled_ < 6 || dt > 0.2f) return;
-    slow_ = mix(slow_, dt, ease(0.8f, dt));
-    if (slow_ > 0.027f && scale_ > 0.5f) {
-        scale_ = std::max(0.5f, scale_ * 0.82f);
-        renderer_.set_scale(scale_);
-        settled_ = 3, slow_ = 0.016f;
+    if (dt > 0.2f) return;  // the page was hidden, or something else held it up
+    Pace& p = pace_;
+    p.span += dt, ++p.frames;
+    if (p.span < 3) return;
+    const float slow = p.span / static_cast<float>(p.frames);
+    p.span = 0, p.frames = 0;
+    if (p.held > 0) --p.held;
+    if (p.skip > 0) return void(--p.skip);
+    const auto use = [&](float scale) { renderer_.set_scale(scale_ = scale), p.skip = 1; };
+    if (slow > 0.027f) {
+        p.good = 0;
+        if (std::exchange(p.raised, false)) p.wait = std::min(p.wait * 2, 200);  // that was too early
+        if (p.held > 0) return;
+        if (!p.lowered) p.before = slow, p.from = scale_;
+        if (p.lowered >= 2 && slow > p.before * 0.92f) {  // it is not the pixels that take long
+            use(p.from), p.lowered = 0, p.held = 200;
+            return;
+        }
+        if (scale_ > 0.5f) use(std::max(0.5f, scale_ * 0.82f)), ++p.lowered;
+    } else {
+        p.lowered = 0, ++p.good;
+        if (p.good > 2) p.raised = false;
+        if (slow < 0.0195f && scale_ < 1 && p.good >= p.wait) use(std::min(1.0f, scale_ / 0.82f)), p.good = 0, p.raised = true;
     }
 }
 
@@ -1633,14 +1674,15 @@ void Game::frame() {
     ui::read(input);
     const int pressed = static_cast<int>(input.pressed);
 
-    if (!shown_) {
+    if (lost_) return send_state();  // the others still see them standing there
+    if (!shown_ || restoring_) {
         // Everything near the base first, so that the menu opens on a finished picture.
-        terrain_->update({35, 8, 40}, 2);
+        terrain_->update(joined_ && placed_ ? Vec3{me_.at.x, world::height(me_.at.x, me_.at.z) + 2, me_.at.z} : Vec3{35, 8, 40}, 2);
         terrain_->follow_sun(outside_.time(now_));
-        ui::loading(terrain_->loaded());
-        if (!terrain_->ready()) return;
-        shown_ = true;
-        ui::ready(terrain_->relief().data(), terrain_->relief_size());
+        if (!shown_) ui::loading(terrain_->loaded());
+        if (!terrain_->ready()) return send_state();
+        if (std::exchange(restoring_, false)) tell("graphics", ",\"lost\":false");
+        if (!std::exchange(shown_, true)) ui::ready(terrain_->relief().data(), terrain_->relief_size());
     }
     if (joined_ && placed_) {
         if (pressed & ui::lamp) lamp_ = !lamp_;

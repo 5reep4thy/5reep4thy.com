@@ -145,7 +145,7 @@ void Scenery::draw(Renderer& renderer, Vec3 around, int quality) {
                     const bool fine = layer == &boulders_ && d < 25 + rock.radius * 45;
                     // Grown out of the ground at the edge, so that none pops up.
                     const float size = std::min(1.0f, (range - d) / (range * 0.12f));
-                    const float shade = 0.85f + 0.3f * world::unit(static_cast<std::uint32_t>(rock.at.x * 991));
+                    const float shade = 0.85f + 0.3f * world::unit(static_cast<std::uint32_t>(static_cast<int>(rock.at.x * 991)));
                     renderer.add(fine ? static_cast<model::Id>(model::rock1 + rock.shape) : model::pebble, size < 1 ? rock.place * scale(size) : rock.place, {shade, shade, shade}, 0);
                 }
         if (layer->cells.size() > 6000) layer->cells.clear();

@@ -97,18 +97,17 @@ constexpr std::size_t kKeptLines = 200;
 std::mutex kept_mutex;
 std::deque<Line> kept;
 
-void keep(const std::string& text, bool alert) {
+// Requests run at the same time, so lines are kept and printed one by one.
+void write(const std::string& text, bool alert, const std::string& level = "") {
     std::lock_guard lock(kept_mutex);
     kept.push_back({std::time(nullptr), alert, text});
     if (kept.size() > kKeptLines) kept.pop_front();
+    std::cout << level + text + '\n' << std::flush;
 }
 
 }  // namespace
 
-void log(const std::string& line) {
-    keep(line, false);
-    std::cout << line + '\n' << std::flush;
-}
+void log(const std::string& line) { write(line, false); }
 
 std::vector<Line> recent() {
     std::lock_guard lock(kept_mutex);
@@ -120,8 +119,7 @@ void alert(const std::string& line) {
     static const std::string level = std::getenv("JOURNAL_STREAM") ? "<4>" : "";
     auto clean = line;
     std::replace_if(clean.begin(), clean.end(), [](unsigned char c) { return c < ' ' || c == 127; }, '?');
-    keep(clean, true);
-    std::cout << level + clean + '\n' << std::flush;
+    write(clean, true, level);
 }
 
 std::string visitor(const RequestHeader& req) { return req[kVisitor]; }

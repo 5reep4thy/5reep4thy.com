@@ -4,6 +4,7 @@
 #include "ui.h"
 
 #include <emscripten.h>
+#include <emscripten/html5.h>
 
 #include <cstdlib>
 
@@ -12,6 +13,8 @@ void fail(const std::string& why) {
     emscripten_cancel_main_loop();
     std::abort();
 }
+
+bool graphics_lost() { return emscripten_is_webgl_context_lost(emscripten_webgl_get_current_context()); }
 
 namespace {
 
@@ -22,7 +25,7 @@ GLuint compile(GLenum kind, const char* source) {
     glCompileShader(shader);
     GLint ok = 0;
     glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
-    if (!ok) {
+    if (!ok && !graphics_lost()) {
         char log[2048] = {};
         glGetShaderInfoLog(shader, sizeof log, nullptr, log);
         fail(std::string("The graphics driver refused a shader: ") + log);
@@ -38,7 +41,7 @@ Program::Program(const char* vertex, const char* fragment) : id_(glCreateProgram
     glLinkProgram(id_);
     GLint ok = 0;
     glGetProgramiv(id_, GL_LINK_STATUS, &ok);
-    if (!ok) {
+    if (!ok && !graphics_lost()) {
         char log[2048] = {};
         glGetProgramInfoLog(id_, sizeof log, nullptr, log);
         fail(std::string("The graphics driver refused a program: ") + log);

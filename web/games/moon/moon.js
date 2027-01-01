@@ -216,6 +216,7 @@ function showPanels() {
 const raceTime = (ms) => `${Math.floor(ms / 60000)}:${((ms % 60000) / 1000).toFixed(1).padStart(4, "0")}`;
 setInterval(() => { if (playing) showPanels(); }, 200);
 
+let darkTimer = 0;
 const nameOf = (id) => id === me ? "You" : crew.get(id)?.name ?? "Someone";
 
 const receive = {
@@ -223,6 +224,14 @@ const receive = {
   disconnected() {
     if (ended || $("#lost")) return;
     $("#notices").append(element("p", { id: "lost" }, "Connection lost. Trying again."));
+  },
+  graphics({ lost }) {
+    $("#dark")?.remove();
+    clearTimeout(darkTimer);
+    if (!lost) return;
+    const line = element("p", { id: "dark" }, "This device has paused the graphics. They should be back in a moment.");
+    $("#notices").append(line);
+    darkTimer = setTimeout(() => { line.textContent = "The graphics have not come back. Reload the page to go on."; }, 12000);
   },
   welcome({ id }) {
     if (!me) {
@@ -1031,6 +1040,11 @@ setting("sensitivity", (value) => { sensitivity = value; });
 setting("volume", setVolume);
 
 // ---- start ----
+
+// Without this, a picture that no longer moves would be all there is to see.
+addEventListener("error", ({ error, message }) => {
+  if (!ended && (error instanceof WebAssembly.RuntimeError || /RuntimeError|Aborted/.test(message))) stopWith("The game ran into a problem. Reload the page to go on.");
+});
 
 const page = {
   phone, read, show,
