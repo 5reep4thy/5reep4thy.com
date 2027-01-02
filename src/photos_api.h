@@ -2,6 +2,7 @@
 
 #include "accounts_api.h"
 #include "server.h"
+#include "switch.h"
 
 #include <cstdint>
 #include <filesystem>
@@ -28,6 +29,6 @@ public:
 private:
     Response state() const;
 
-    AccountsApi& accounts_;
     const std::optional<Settings> settings_;
+    std::optional<Switch> switch_;
 };

@@ -43,8 +43,9 @@ cp -R web "$app/web"
 chmod -R a+rX "$app"
 install -m 644 "deploy/$name.service" "/etc/systemd/system/$name.service"
 install -m 644 "deploy/$alerts.service" "/etc/systemd/system/$alerts.service"
-# Without this file, the addresses from an earlier install stay.
-[ ! -e deploy/site.env ] || install -m 644 deploy/site.env /etc/5reep4thy-com-site.env
+# Without this file, the settings from an earlier install stay. It holds the messenger's key,
+# so only root can read it; systemd reads it before the server starts.
+[ ! -e deploy/site.env ] || install -m 600 deploy/site.env /etc/5reep4thy-com-site.env
 install -D -m 644 deploy/lid.conf /etc/systemd/logind.conf.d/5reep4thy-com-lid.conf
 
 systemctl daemon-reload

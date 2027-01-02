@@ -87,9 +87,9 @@ function person(one) {
       element("p", {}, facts.filter(Boolean).join(", "))),
     element("div", { className: "does" }, signOut, ...one.root ? [] : [
       does(one.admin ? "Remove as admin" : "Make admin", async () => {
-        if (!one.admin && !confirm(`Let ${email} turn the photo server on and off?`)) return;
+        if (!one.admin && !confirm(`Let ${email} turn the photo and chat servers on and off?`)) return;
         await api("admin", { id, on: !one.admin });
-        return one.admin ? `${email} is no longer an admin.` : `${email} can now use the photo server's switch.`;
+        return one.admin ? `${email} is no longer an admin.` : `${email} can now turn the photo and chat servers on and off.`;
       }),
       does("Reset password", async () => {
         if (!confirm(`Give ${email} a new password? They are signed out everywhere, and the old one stops working.`)) return;

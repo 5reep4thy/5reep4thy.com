@@ -36,8 +36,10 @@ function showSettings(email) {
   $("#email").textContent = email;
   $("#password").elements.username.defaultValue = email; // tells password managers which account
   $("#photos").hidden = true;
+  $("#chat").hidden = true;
   $("#to-admin").hidden = true;
   loadPhotos();
+  api("chat/switch").then(showChat).catch(() => {}); // not an admin, or there is no chat server
   loadDevices();
   api("session").then(({ root }) => { $("#to-admin").hidden = !root; }).catch(() => {});
 }
@@ -192,6 +194,30 @@ $("#photos-on").addEventListener("change", async ({ target }) => {
   } catch (error) {
     target.checked = !on;
     formError($("#photos"), error.message);
+  } finally {
+    target.disabled = false;
+  }
+});
+
+// The same for the messenger's relay, which starts and stops at once.
+function showChat({ on }) {
+  if ($("#settings").hidden) return;
+  $("#chat").hidden = false;
+  $("#chat-on").checked = on;
+  $("#chat-state").textContent = on
+    ? "On. Phones with Guudam can connect."
+    : "Off. No phone can connect. Messages wait on the phone that sent them.";
+}
+
+$("#chat-on").addEventListener("change", async ({ target }) => {
+  const on = target.checked;
+  target.disabled = true;
+  formError($("#chat"), "");
+  try {
+    showChat(await api("chat/switch", { on }));
+  } catch (error) {
+    target.checked = !on;
+    formError($("#chat"), error.message);
   } finally {
     target.disabled = false;
   }

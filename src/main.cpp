@@ -99,7 +99,7 @@ int serve(Store& store, const fs::path& data) {
     const int threads = static_cast<int>(std::max(6u, std::thread::hardware_concurrency()));
     boost::asio::io_context io(threads);
     Moon moon(io, accounts, store);
-    Chat chat(env("SITE_CHAT_KEY", ""));
+    Chat chat(env("SITE_CHAT_KEY", ""), accounts, data / "chat-switch");
     AdminApi admin(accounts, store, shared, [&] { return moon.online(); });
     constexpr std::string_view files_prefix = "/api/files/";
     constexpr std::string_view shares_prefix = "/api/shares", shared_prefix = "/api/shared/";
@@ -118,6 +118,7 @@ int serve(Store& store, const fs::path& data) {
         if (path.starts_with(shared_prefix)) return files.shared(req, path.substr(shared_prefix.size()));
         if (path.starts_with(admin_prefix)) return admin.handle(req, path.substr(admin_prefix.size()));
         if (path == "/api/photos") return photos.handle(req);
+        if (path == "/api/chat/switch") return chat.handle_switch(req);
         if (path == "/api/moon") return moon.handle(req);
         if (path == "/api/moon/board") return moon.board(req);
         if (path == "/api/releases") return releases.list(req);
@@ -220,7 +221,7 @@ constexpr auto kUsage =
     "  add-user EMAIL        create an account\n"
     "  set-password EMAIL    reset a forgotten password\n"
     "  delete-user EMAIL     delete an account\n"
-    "  make-admin EMAIL      let an account switch the photo server on and off\n"
+    "  make-admin EMAIL      let an account switch the photo and chat servers on and off\n"
     "  remove-admin EMAIL    undo that\n";
 
 }  // namespace

@@ -53,6 +53,7 @@ add_executable(${PROJECT_NAME}
   src/photos_api.cpp
   src/moon.cpp
   src/chat.cpp
+  src/switch.cpp
   src/api.cpp
   src/store.cpp
   src/crypto.cpp

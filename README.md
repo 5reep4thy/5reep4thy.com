@@ -29,7 +29,7 @@ The [game](#games) also needs [Emscripten](https://emscripten.org/) 6 (`brew ins
 | `SITE_PHOTOS_SWITCH` | | The file that holds `on` or `off` for the photo server. Without it there is no switch |
 | `SITE_PHOTOS_URL` | `http://localhost:2283` | Where people open the photo server |
 | `SITE_PHOTOS_PORT` | `2283` | Where it answers on this machine |
-| `SITE_CHAT_KEY` | | The key that phones need to use the [messenger's relay](#messenger). Without it the relay is off |
+| `SITE_CHAT_KEY` | | The key that phones need to use the [messenger's relay](#messenger). Without it there is no relay, and no switch for it |
 | `SITE_WEB` | `web` | |
 
 ## Accounts
@@ -68,7 +68,7 @@ To act on who is signed in, page scripts can read `/api/session`. To protect som
 
 ### Admin page
 
-At `/admin/`, one account, the root admin, can add people, reset a password, sign someone out everywhere, delete an account, and give or take the [photo server's switch](#photo-backup). It also shows the disk space, how many are playing, and what the server logged since it started (the last 200 lines).
+At `/admin/`, one account, the root admin, can add people, reset a password, sign someone out everywhere, delete an account, and give or take the switches of the [photo server](#photo-backup) and the [chat server](#messenger). It also shows the disk space, how many are playing, and what the server logged since it started (the last 200 lines).
 
 Set the email in `SITE_ROOT_ADMIN`. On the laptop that is a line in `deploy/site.env`, and `run.sh` uses the same one here. Then add the account on the server, if it is not there yet:
 
@@ -186,7 +186,7 @@ Admins get a switch on their account page that turns the photo server on and off
 sudo 5reep4thy-com-admin make-admin someone@example.com
 ```
 
-`remove-admin` undoes it, and `users` shows who is one. Being an admin gives nothing else. The [admin page](#admin-page) is only for the root admin, who can also use the switch.
+`remove-admin` undoes it, and `users` shows who is one. Being an admin gives nothing else. The [admin page](#admin-page) is only for the root admin, who can also use the switch. The same accounts can turn the [chat server](#messenger) on and off.
 
 This server only writes `on` or `off` to `/var/lib/5reep4thy-com-backend/photos-switch`. The `ormas.path` unit watches that file and does the rest, so the website needs no right to start or stop anything.
 
@@ -196,7 +196,8 @@ The relay for Guudam, a private messenger for Android (`../Android/Guudam`). It 
 
 - It cannot read them, and never stores or logs anything: not the packets, nor who connected, from where or when. A packet for someone who is away is dropped, and the sender's phone keeps the message and tries again.
 - Phones do not sign in. They all send the same key, so the server cannot tell people apart by it. Whoever has the key can use the relay, but not read or find anyone's chats.
-- To turn it on, make a key and put it in `deploy/site.env` as `SITE_CHAT_KEY=...`, then deploy. To shut everyone out, change the key. The app then needs the new one, in Settings under Server.
+- Admins turn it on and off with a switch on their account page. It starts off. Turning it off disconnects every phone at once, and messages then wait on the phones that sent them. `make-admin`, under [Photo backup](#photo-backup), gives someone both switches.
+- To set it up, make a key and put it in `deploy/site.env` as `SITE_CHAT_KEY=...`, then deploy. To shut everyone out, change the key. The app then needs the new one, in Settings under Server.
 
   ```bash
   openssl rand -hex 16
@@ -266,7 +267,7 @@ Looking after it:
 
 The laptop can email you when something needs attention:
 
-- **Website:** a failed or refused sign-in, an attempt to change files without signing in or to use the photo switch or the admin page without being allowed to, a change to an account, and internal errors.
+- **Website:** a failed or refused sign-in, an attempt to change files without signing in or to use the photo or chat switch or the admin page without being allowed to, a change to an account, and internal errors.
 - **The machine:** failed SSH logins, wrong passwords for `sudo` (when none was right in the end) or at its screen, a service that crashed, a restart, running out of memory, and disk errors.
 
 To turn it on, after deploying:
@@ -379,7 +380,7 @@ The first two start a separate server on a temporary database, the second also a
 
 ## Layout
 
-- `src/` server: `server` (HTTP), `static_files`, `accounts_api`, `files_api` (the shared folder and share links), `sending` (files in parts, and zips), `releases` (published builds), `photos_api` (the photo server's switch), `admin_api` (the admin page), `api` (what those share), `google` (Google sign-in), `accounts` (email and password rules), `store` (SQLite), `crypto`
+- `src/` server: `server` (HTTP), `static_files`, `accounts_api`, `files_api` (the shared folder and share links), `sending` (files in parts, and zips), `releases` (published builds), `switch` (what admins turn on and off), `photos_api` (the photo server's switch), `admin_api` (the admin page), `api` (what those share), `google` (Google sign-in), `accounts` (email and password rules), `store` (SQLite), `crypto`
 - `src/alerts.cpp` the separate program that emails critical events
 - `src/moon.cpp` the game's world on the server, `src/moon_stats.h` the achievements
 - `src/chat.cpp` the messenger's relay

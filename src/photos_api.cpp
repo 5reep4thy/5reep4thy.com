@@ -8,21 +8,12 @@
 #include <sys/time.h>
 #include <unistd.h>
 
-#include <fstream>
 #include <string_view>
 #include <utility>
 
 namespace http = boost::beast::http;
-namespace json = boost::json;
-using api::error;
 
 namespace {
-
-bool switched_on(const std::filesystem::path& file) {
-    std::ifstream in(file);
-    std::string word;
-    return in >> word && word == "on";
-}
 
 // Asks Immich itself: its port is already open while it is still starting.
 bool answers(std::uint16_t port) {
@@ -59,36 +50,15 @@ bool answers(std::uint16_t port) {
 
 }  // namespace
 
-PhotosApi::PhotosApi(AccountsApi& accounts, std::optional<Settings> settings)
-    : accounts_(accounts), settings_(std::move(settings)) {}
+PhotosApi::PhotosApi(AccountsApi& accounts, std::optional<Settings> settings) : settings_(std::move(settings)) {
+    if (settings_) switch_.emplace(accounts, settings_->switch_file, "photo server");
+}
 
 Response PhotosApi::state() const {
-    return api::reply(http::status::ok, {{"on", switched_on(settings_->switch_file)},
-                                         {"running", answers(settings_->port)},
-                                         {"url", settings_->url}});
+    return api::reply(http::status::ok, {{"on", switch_->on()}, {"running", answers(settings_->port)}, {"url", settings_->url}});
 }
 
 Response PhotosApi::handle(const Request& req) {
-    const bool changing = req.method() == http::verb::post;
-    if (!settings_ || (!changing && req.method() != http::verb::get))
-        return error(http::status::not_found, "No such endpoint.");
-    if (changing && req["X-Site"] != "1") return error(http::status::forbidden, "Missing X-Site header.");
-    const auto user = accounts_.signed_in_user(req);
-    if (!user) return error(http::status::unauthorized, "Sign in first.");
-    if (!accounts_.is_admin(*user)) {
-        if (changing) api::alert("photo server switch refused: " + user->email + " is not an admin, from " + api::visitor(req));
-        return error(http::status::forbidden, "Only an admin can do that.");
-    }
-    if (!changing) return state();
-
-    boost::system::error_code not_json;
-    const auto body = json::parse(req.body(), not_json);
-    const auto* on = !not_json && body.is_object() ? body.get_object().if_contains("on") : nullptr;
-    if (!on || !on->is_bool()) return error(http::status::bad_request, "Expected {\"on\": true} or {\"on\": false}.");
-    std::ofstream out(settings_->switch_file, std::ios::trunc);
-    out << (on->get_bool() ? "on\n" : "off\n");
-    out.close();
-    if (!out) return error(http::status::internal_server_error, "The switch could not be saved.");
-    api::log(std::string("photo server switched ") + (on->get_bool() ? "on" : "off") + " by " + user->email);
-    return state();
+    if (!switch_) return api::error(http::status::not_found, "No such endpoint.");
+    return switch_->handle(req, [this] { return state(); });
 }

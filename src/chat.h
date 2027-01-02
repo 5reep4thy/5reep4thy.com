@@ -1,7 +1,10 @@
 #pragma once
 
+#include "accounts_api.h"
 #include "server.h"
+#include "switch.h"
 
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <variant>
@@ -15,6 +18,10 @@
 // relay. An address is 32 bytes that only two phones can work out, and changes every hour.
 //   GET /api/chat  the WebSocket, with the key in the header X-Chat-Key
 //
+// Admins turn it on and off, at /api/chat/switch. Turning it off disconnects every phone.
+//   GET   {"on": whether phones can connect}
+//   POST  {"on": true or false}
+//
 // From a phone, in binary messages:
 //   1, address                    listen at it
 //   2, address                    stop listening
@@ -24,11 +31,13 @@
 //   4, tag (4), 0 or 1            whether anyone was listening
 class Chat {
 public:
-    explicit Chat(std::string key);  // without a key the relay is off
+    Chat(std::string key, AccountsApi& accounts, std::filesystem::path switch_file);  // without a key there is no relay
     std::variant<Response, SocketEvents> join(const RequestHeader& req);
+    Response handle_switch(const Request& req);
 
 private:
     class Relay;
     const std::string key_hash_;
+    Switch switch_;
     std::shared_ptr<Relay> relay_;
 };
